@@ -32,13 +32,15 @@ type placementTarget struct {
 }
 
 // newDeployment is one deployment to record: its row, its merged service spec with the
-// variables as written, those variables resolved, and the regions it targets.
+// variables as written, those variables resolved, and the regions it targets. restores marks
+// the rollback a cancel starts to what its regions ran before.
 type newDeployment struct {
 	params   genDb.CreateDeploymentParams
 	service  *deploymentv1.ServiceDeploymentSpec
 	resolved varref.Resolved
 	targets  []placementTarget
 	render   func(spec *deploymentv1.DeploymentSpec, deploymentID uuid.UUID, region string) ([]byte, error)
+	restores bool
 }
 
 const deploymentRenderSpan = "deployment.render"
@@ -63,6 +65,10 @@ func createDeployment(
 		if err := lockAssignableCluster(ctx, qtx, target.clusterID, false, d.service.GetPlatform()); err != nil {
 			return uuid.UUID{}, err
 		}
+	}
+	admitted, admitErr := admitDeployment(ctx, qtx, d)
+	if admitErr != nil {
+		return uuid.UUID{}, admitErr
 	}
 
 	params.Status = genDb.DeploymentStatusDeploying
@@ -109,6 +115,10 @@ func createDeployment(
 			Replicas:     d.service.GetRegions()[target.region].GetMinReplicas(),
 			Status:       placementStatus,
 			Image:        image,
+
+			AdmittedReplicas:      int32(admitted[target.clusterID].replicas),
+			AdmittedCpuMillicores: admitted[target.clusterID].size.CPU,
+			AdmittedMemoryBytes:   admitted[target.clusterID].size.Memory,
 		}); createErr != nil {
 			return uuid.UUID{}, fmt.Errorf("create deployment placement: %w", createErr)
 		}

@@ -6,8 +6,26 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, sqlc.narg(traceparent
 RETURNING id;
 
 -- name: CreateDeploymentPlacement :exec
-INSERT INTO deployment_placements (deployment_id, cluster_id, region, replicas, status, image)
-VALUES ($1, $2, $3, $4, $5, $6);
+INSERT INTO deployment_placements (
+    deployment_id, cluster_id, region, replicas, status, image,
+    admitted_replicas, admitted_cpu_millicores, admitted_memory_bytes, placed_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $5::placement_status = 'pending' THEN NULL ELSE clock_timestamp() END);
+
+-- name: ListRunningPlacements :many
+-- The placement each resource of the environment runs on each cluster: the newest one handed to the cluster
+-- that has been deployed and is still live, with the replicas the cluster last reported ready there. A deploy
+-- cancels a placement that was never deployed, so its replicas are not counted as running.
+SELECT DISTINCT ON (d.resource_id, dp.cluster_id) d.resource_id, dp.cluster_id, dp.replicas,
+       COALESCE(p.ready_replicas, 0)::int AS ready_replicas
+FROM deployment_placements dp
+JOIN deployments d ON d.id = dp.deployment_id
+LEFT JOIN placements p ON p.resource_id = d.resource_id AND p.environment_id = d.environment_id
+    AND p.cluster_id = dp.cluster_id AND NOT p.desired_deleted
+WHERE d.environment_id = $1 AND dp.placed_at IS NOT NULL AND dp.started_at IS NOT NULL
+  AND dp.status NOT IN ('canceled', 'superseded', 'failed')
+ORDER BY d.resource_id, dp.cluster_id, dp.placed_at DESC;
+
 
 -- name: GetDeploymentByID :one
 SELECT * FROM deployments WHERE id = $1;
@@ -300,7 +318,7 @@ ORDER BY id FOR UPDATE;
 
 -- name: SetDeploymentBuildImage :exec
 WITH placed AS (
-    UPDATE deployment_placements SET image = sqlc.arg(image)::text, updated_at = NOW()
+    UPDATE deployment_placements SET image = sqlc.arg(image)::text, placed_at = clock_timestamp(), updated_at = NOW()
     WHERE deployment_id = sqlc.arg(id) AND status = 'pending'
 )
 UPDATE deployments SET spec = jsonb_set(spec, '{build,image}', to_jsonb(sqlc.arg(image)::text))

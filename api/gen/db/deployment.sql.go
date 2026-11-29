@@ -134,17 +134,23 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 }
 
 const createDeploymentPlacement = `-- name: CreateDeploymentPlacement :exec
-INSERT INTO deployment_placements (deployment_id, cluster_id, region, replicas, status, image)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO deployment_placements (
+    deployment_id, cluster_id, region, replicas, status, image,
+    admitted_replicas, admitted_cpu_millicores, admitted_memory_bytes, placed_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $5::placement_status = 'pending' THEN NULL ELSE clock_timestamp() END)
 `
 
 type CreateDeploymentPlacementParams struct {
-	DeploymentID uuid.UUID       `json:"deploymentId"`
-	ClusterID    uuid.UUID       `json:"clusterId"`
-	Region       string          `json:"region"`
-	Replicas     int32           `json:"replicas"`
-	Status       PlacementStatus `json:"status"`
-	Image        string          `json:"image"`
+	DeploymentID          uuid.UUID       `json:"deploymentId"`
+	ClusterID             uuid.UUID       `json:"clusterId"`
+	Region                string          `json:"region"`
+	Replicas              int32           `json:"replicas"`
+	Status                PlacementStatus `json:"status"`
+	Image                 string          `json:"image"`
+	AdmittedReplicas      int32           `json:"admittedReplicas"`
+	AdmittedCpuMillicores int64           `json:"admittedCpuMillicores"`
+	AdmittedMemoryBytes   int64           `json:"admittedMemoryBytes"`
 }
 
 func (q *Queries) CreateDeploymentPlacement(ctx context.Context, arg CreateDeploymentPlacementParams) error {
@@ -155,6 +161,9 @@ func (q *Queries) CreateDeploymentPlacement(ctx context.Context, arg CreateDeplo
 		arg.Replicas,
 		arg.Status,
 		arg.Image,
+		arg.AdmittedReplicas,
+		arg.AdmittedCpuMillicores,
+		arg.AdmittedMemoryBytes,
 	)
 	return err
 }
@@ -244,7 +253,7 @@ func (q *Queries) GetDeploymentEvent(ctx context.Context, id uuid.UUID) (GetDepl
 }
 
 const getDeploymentPlacement = `-- name: GetDeploymentPlacement :one
-SELECT deployment_id, cluster_id, region, replicas, status, image, superseded_by, deployed, started_at, completed_at, updated_at FROM deployment_placements WHERE deployment_id = $1 AND cluster_id = $2
+SELECT deployment_id, cluster_id, region, replicas, admitted_replicas, admitted_cpu_millicores, admitted_memory_bytes, placed_at, status, image, superseded_by, deployed, started_at, completed_at, updated_at FROM deployment_placements WHERE deployment_id = $1 AND cluster_id = $2
 `
 
 type GetDeploymentPlacementParams struct {
@@ -260,6 +269,10 @@ func (q *Queries) GetDeploymentPlacement(ctx context.Context, arg GetDeploymentP
 		&i.ClusterID,
 		&i.Region,
 		&i.Replicas,
+		&i.AdmittedReplicas,
+		&i.AdmittedCpuMillicores,
+		&i.AdmittedMemoryBytes,
+		&i.PlacedAt,
 		&i.Status,
 		&i.Image,
 		&i.SupersededBy,
@@ -447,7 +460,7 @@ func (q *Queries) ListBuildingDeployments(ctx context.Context, buildID string) (
 }
 
 const listDeploymentPlacements = `-- name: ListDeploymentPlacements :many
-SELECT deployment_id, cluster_id, region, replicas, status, image, superseded_by, deployed, started_at, completed_at, updated_at FROM deployment_placements WHERE deployment_id = $1 ORDER BY region, cluster_id
+SELECT deployment_id, cluster_id, region, replicas, admitted_replicas, admitted_cpu_millicores, admitted_memory_bytes, placed_at, status, image, superseded_by, deployed, started_at, completed_at, updated_at FROM deployment_placements WHERE deployment_id = $1 ORDER BY region, cluster_id
 `
 
 func (q *Queries) ListDeploymentPlacements(ctx context.Context, deploymentID uuid.UUID) ([]DeploymentPlacement, error) {
@@ -464,6 +477,10 @@ func (q *Queries) ListDeploymentPlacements(ctx context.Context, deploymentID uui
 			&i.ClusterID,
 			&i.Region,
 			&i.Replicas,
+			&i.AdmittedReplicas,
+			&i.AdmittedCpuMillicores,
+			&i.AdmittedMemoryBytes,
+			&i.PlacedAt,
 			&i.Status,
 			&i.Image,
 			&i.SupersededBy,
@@ -875,6 +892,53 @@ func (q *Queries) ListResourcesRunningOutsideEnvironment(ctx context.Context, ar
 	return items, nil
 }
 
+const listRunningPlacements = `-- name: ListRunningPlacements :many
+SELECT DISTINCT ON (d.resource_id, dp.cluster_id) d.resource_id, dp.cluster_id, dp.replicas,
+       COALESCE(p.ready_replicas, 0)::int AS ready_replicas
+FROM deployment_placements dp
+JOIN deployments d ON d.id = dp.deployment_id
+LEFT JOIN placements p ON p.resource_id = d.resource_id AND p.environment_id = d.environment_id
+    AND p.cluster_id = dp.cluster_id AND NOT p.desired_deleted
+WHERE d.environment_id = $1 AND dp.placed_at IS NOT NULL AND dp.started_at IS NOT NULL
+  AND dp.status NOT IN ('canceled', 'superseded', 'failed')
+ORDER BY d.resource_id, dp.cluster_id, dp.placed_at DESC
+`
+
+type ListRunningPlacementsRow struct {
+	ResourceID    uuid.UUID `json:"resourceId"`
+	ClusterID     uuid.UUID `json:"clusterId"`
+	Replicas      int32     `json:"replicas"`
+	ReadyReplicas int32     `json:"readyReplicas"`
+}
+
+// The placement each resource of the environment runs on each cluster: the newest one handed to the cluster
+// that has been deployed and is still live, with the replicas the cluster last reported ready there. A deploy
+// cancels a placement that was never deployed, so its replicas are not counted as running.
+func (q *Queries) ListRunningPlacements(ctx context.Context, environmentID uuid.UUID) ([]ListRunningPlacementsRow, error) {
+	rows, err := q.db.Query(ctx, listRunningPlacements, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunningPlacementsRow
+	for rows.Next() {
+		var i ListRunningPlacementsRow
+		if err := rows.Scan(
+			&i.ResourceID,
+			&i.ClusterID,
+			&i.Replicas,
+			&i.ReadyReplicas,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockDeployment = `-- name: LockDeployment :exec
 SELECT id FROM deployments WHERE id = $1 FOR UPDATE
 `
@@ -1213,7 +1277,7 @@ func (q *Queries) RecomputeDeploymentStatus(ctx context.Context, id uuid.UUID) (
 
 const setDeploymentBuildImage = `-- name: SetDeploymentBuildImage :exec
 WITH placed AS (
-    UPDATE deployment_placements SET image = $1::text, updated_at = NOW()
+    UPDATE deployment_placements SET image = $1::text, placed_at = clock_timestamp(), updated_at = NOW()
     WHERE deployment_id = $2 AND status = 'pending'
 )
 UPDATE deployments SET spec = jsonb_set(spec, '{build,image}', to_jsonb($1::text))
