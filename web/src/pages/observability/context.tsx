@@ -5,7 +5,7 @@ import { parseAsString, useQueryStates } from "nuqs";
 import { useNavigate } from "react-router";
 import type { Resource } from "@gen/loco/resource/v1/resource_pb";
 
-import { useObservabilityMaxRange } from "@/hooks/useObservabilityMaxRange";
+import { useEventsRetention, useObservabilityMaxRange } from "@/hooks/useObservabilityMaxRange";
 import { Skeleton } from "@/components/design/Skeleton";
 import { useMyScopes } from "@/hooks/useMyScopes";
 import { workspaceResourcesOptions } from "@/hooks/workspaceResources";
@@ -91,10 +91,14 @@ const ObsContext = createContext<ObsContextValue | null>(null);
 function useObsParams(view: ObservabilityView) {
 	const [params, setParams] = useQueryStates(OBS_PARAMS);
 	const queryMaxMs = useObservabilityMaxRange();
+	const retentionMs = useEventsRetention() ?? EVENTS_MAX_MS;
 	if (queryMaxMs === undefined) return undefined;
-	const maxMs = view === "events" ? EVENTS_MAX_MS : queryMaxMs;
-	const range = toWindow(params, maxMs);
 	const { tokens, text } = toQuery(params);
+	const followsDeployment = view === "events" && liveTokens("events", tokens, "deployment").length > 0;
+	const maxMs = followsDeployment ? retentionMs : view === "events" ? EVENTS_MAX_MS : queryMaxMs;
+	const hasRange = params.range !== null || params.from !== null;
+	const range: TimeWindow =
+		followsDeployment && !hasRange ? { kind: "relative", spanMs: retentionMs } : toWindow(params, maxMs);
 	return {
 		params,
 		maxMs,

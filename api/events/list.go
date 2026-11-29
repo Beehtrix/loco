@@ -25,6 +25,7 @@ type Query struct {
 	// ResourcesOnly keeps events of resources currently in the event's workspace.
 	ResourcesOnly bool
 	EnvironmentID *uuid.UUID
+	DeploymentID  *uuid.UUID
 	Start, End    *time.Time
 	// BeforeSeq, when positive, selects events with a lower seq.
 	BeforeSeq     int64
@@ -137,6 +138,9 @@ func where(q Query, b *filtersql.Binder) string {
 	if q.EnvironmentID != nil {
 		sql += " AND e.environment_id = " + b.Bind(*q.EnvironmentID)
 	}
+	if q.DeploymentID != nil {
+		sql += " AND " + deploymentEventsSQL(b.Bind(*q.DeploymentID))
+	}
 	if q.Start != nil {
 		sql += " AND e.occurred_at >= " + b.Bind(*q.Start)
 	}
@@ -157,6 +161,13 @@ func where(q Query, b *filtersql.Binder) string {
 		sql += " AND " + querySQL(q.Filter, b)
 	}
 	return sql
+}
+
+// deploymentEventsSQL keeps the events of the deployment the placeholder names: those that carry its ID and
+// those of the build it deploys, which carry the build as their subject.
+func deploymentEventsSQL(deployment string) string {
+	return "(e.deployment_id = " + deployment + " OR (e.subject_type = '" + SubjectBuild + "' AND e.subject_id = " +
+		"(SELECT NULLIF(d.spec->'build'->>'buildId', '')::uuid FROM deployments d WHERE d.id = " + deployment + ")))"
 }
 
 // Facet is the events per value of one key.

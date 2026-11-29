@@ -264,6 +264,41 @@ with session(repo / "tests/ui/out/deployment-progress") as browser:
     expect(
         panel.get_by_role("button", name=re.compile(r"^Deploy\s*,"))
     ).to_be_disabled()
+    events = panel.get_by_role("region", name="Deployment events", exact=True)
+    expect(events.get_by_text("No events yet.", exact=True)).to_be_visible()
+    build_id = sql(
+        state,
+        f"SELECT spec->'build'->>'buildId' FROM deployments WHERE id='{p['current']}'",
+    )
+    # The build keeps the environment it was made in, which is not the deployment's.
+    origin = sql(
+        state,
+        f"SELECT id FROM environments WHERE workspace_id='{workspace}' AND id<>'{p['environment']}' LIMIT 1",
+    )
+    if origin == "":
+        origin = call(
+            state,
+            "loco.environment.v1.EnvironmentService/CreateEnvironment",
+            {"workspaceId": workspace, "name": "staging"},
+        )["environmentId"]
+    sql(
+        state,
+        f"""INSERT INTO events(type,org_id,workspace_id,resource_id,environment_id,producer_type,subject_type,subject_id,message,data)
+VALUES('build.started','{p["org"]}','{workspace}','{p["resource"]}','{origin}','builder','build','{build_id}','Building the image',
+jsonb_build_object('buildId','{build_id}')),
+('build.succeeded','{p["org"]}','{workspace}','{p["resource"]}','{p["environment"]}','builder','build','{uuid.uuid4()}','Built another image',
+jsonb_build_object('region','us-ca-1'));""",
+    )
+    item = events.get_by_role("listitem").filter(has_text="Building the image")
+    expect(item).to_be_visible(timeout=15000)
+    expect(item).to_contain_text("Builder")
+    events.get_by_role("link", name="All events", exact=True).click()
+    expect(page).to_have_url(re.compile(r"view=events"))
+    expect(page.get_by_role("row", name=re.compile(r"Build started"))).to_be_visible()
+    expect(page.get_by_role("row", name=re.compile(r"Build succeeded"))).to_have_count(
+        0
+    )
+    page.goto(state["ui_url"] + path)
     panel.get_by_title("Copy deployment ID").click()
     assert copied_text(page) == p["current"]
     panel.get_by_role("button", name="Spec", exact=True).click()
