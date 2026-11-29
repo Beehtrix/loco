@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -116,6 +117,9 @@ type principal struct {
 }
 
 func write(ctx context.Context, q genDb.Querier, who principal, a Action) error {
+	if !recordable(a.Name, false) {
+		return unlistedAction(a.Name)
+	}
 	params, err := recordParams(ctx, q, who, a)
 	if err != nil {
 		return err
@@ -128,6 +132,16 @@ func insert(ctx context.Context, q genDb.Querier, params genDb.InsertAuditRecord
 		return fmt.Errorf("insert audit record %s: %w", params.Action, err)
 	}
 	return nil
+}
+
+func unlistedAction(name string) error {
+	return fmt.Errorf("audit action %q is not in audit.Actions", name)
+}
+
+// recordable reports whether name is a listed action, or, for a denied record, the name of a
+// procedure that declares several actions.
+func recordable(name string, denied bool) bool {
+	return slices.Contains(Actions, name) || (denied && declared["/"+name] != nil)
 }
 
 // recordParams is a succeeded record of a by who.
