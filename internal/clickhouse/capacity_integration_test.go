@@ -1,0 +1,459 @@
+package clickhouse
+
+import (
+	"fmt"
+	"maps"
+	"strconv"
+	"testing"
+	"time"
+
+	chdriver "github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/google/uuid"
+	"github.com/team-loco/loco/internal/capacitymetrics"
+	"github.com/team-loco/loco/internal/systemtenant"
+)
+
+const capacityTestInterval = "60s"
+const capacityFleetRuntime = "fleet-runtime"
+const capacityFleetEmpty = "fleet-empty"
+const capacityFleetPartial = "fleet-partial"
+const capacityFleetBuild = "fleet-build"
+
+const capacityTestNodeA = "node-a"
+const capacityTestNodeB = "node-b"
+const nativeNodeAttribute = "k8s.node.name"
+const capacityClusterAttribute = "loco.cluster.id"
+
+func TestCapacityUsesCompleteCollectionsAndPreservesScope(t *testing.T) {
+	t.Parallel()
+	f := newQueryFixture(t)
+	const cluster = "cluster-a"
+	const source = "source-a"
+	at := time.Now().UTC().Truncate(time.Millisecond).Add(-2 * time.Minute)
+	insert := func(metric string, when time.Time, value float64, labels map[string]string) {
+		t.Helper()
+		attrs := map[string]string{
+			workspaceAttributeKey:    systemtenant.WorkspaceID,
+			retentionAttributeKey:    "1",
+			capacityClusterAttribute: cluster,
+			nativeNodeAttribute:      "exporter-host",
+			capacitymetrics.Interval: capacityTestInterval,
+		}
+		if err := f.conn.Exec(
+			t.Context(),
+			`INSERT INTO otel_metrics_gauge (ResourceAttributes,MetricName,Attributes,TimeUnix,Value)
+VALUES (?,?,?,fromUnixTimestamp64Milli(?),?)`,
+			attrs,
+			metric,
+			labels,
+			when.UnixMilli(),
+			value,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := func(when time.Time, count float64) {
+		insert(capacitymetrics.Pods, when, count, map[string]string{capacitymetrics.Source: source})
+	}
+	point := func(when time.Time, pod, node, env, build string, cpu, memory float64) {
+		labels := map[string]string{
+			capacitymetrics.Source:       source,
+			capacitymetrics.PodUID:       pod,
+			capacitymetrics.Node:         node,
+			capacitymetrics.Workspace:    testWorkspaceID,
+			capacitymetrics.Organization: "organization-a",
+			capacitymetrics.Environment:  env,
+			capacitymetrics.Resource:     testResourceID,
+			capacitymetrics.Build:        build,
+		}
+		insert(capacitymetrics.CPU, when, cpu, labels)
+		insert(capacitymetrics.Memory, when, memory, labels)
+	}
+	if sample := capacitySampleForTest(t, f, cluster); sample != nil {
+		t.Fatalf("empty coverage=%+v", sample)
+	}
+	point(at, "runtime", capacityTestNodeA, testEnvironmentID, "", 0.8, 256<<20)
+	point(at, "build", capacityTestNodeB, "", "build-a", 2, 512<<20)
+	manifest(at, 2)
+	// Duplicate delivery does not change sample membership or totals.
+	point(at, "runtime", capacityTestNodeA, testEnvironmentID, "", 0.8, 256<<20)
+	newer := at.Add(time.Minute)
+	manifest(newer, 2)
+	point(newer, "runtime", capacityTestNodeA, testEnvironmentID, "", 0.2, 128<<20)
+	sample := capacitySampleForTest(t, f, cluster)
+	if !sample.At.Equal(at) {
+		t.Fatalf("partial latest collection selected: %v", sample.At)
+	}
+	totals, err := f.client.CapacityTotals(
+		t.Context(),
+		*sample,
+		CapacityScope{Group: CapacityByResource, Workspace: testWorkspaceID, Environment: testOtherEnvironmentID},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(totals) != 1 || reservedAmounts(totals[0]) != [4]int64{0, 0, 2000, 512 << 20} {
+		t.Fatalf("environment/build scope=%+v", totals)
+	}
+	totals, err = f.client.CapacityTotals(t.Context(), *sample, CapacityScope{Group: CapacityByWorkspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicateSafe := len(totals) == 1 && totals[0].Resources == 1
+	if !duplicateSafe || reservedCPU(totals[0]) != [2]int64{800, 2000} {
+		t.Fatalf("duplicate delivery/resource identity=%+v", totals)
+	}
+	nodes, err := f.client.CapacityTotals(
+		t.Context(),
+		*sample,
+		CapacityScope{Group: CapacityByNode, Node: capacityTestNodeB},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observedNode := len(nodes) == 1 && nodes[0].Node == capacityTestNodeB
+	if !observedNode || nodes[0].BuildCPU != 2000 {
+		t.Fatalf("observed node was replaced by exporter host: %+v", nodes)
+	}
+	pinnedID := sample.ID()
+	// Completing a newer cohort removes the departed build, rather than retaining
+	// each pod's last gauge forever. It also handles an entirely empty cluster.
+	point(newer, "build", capacityTestNodeB, "", "build-a", 1, 256<<20)
+	sample = capacitySampleForTest(t, f, cluster)
+	if !sample.At.Equal(newer) {
+		t.Fatalf("completed latest=%+v %v", sample, err)
+	}
+	pinned, pinErr := f.client.CapacitySampleAt(t.Context(), cluster, pinnedID)
+	if pinErr != nil {
+		t.Fatal(pinErr)
+	}
+	pinnedCPU := int64(0)
+	for _, name := range []string{capacityTestNodeA, capacityTestNodeB} {
+		consumers, nodeErr := f.client.CapacityConsumers(
+			t.Context(),
+			pinned,
+			CapacityConsumerQuery{Node: name, Limit: 10},
+		)
+		if nodeErr != nil {
+			t.Fatal(nodeErr)
+		}
+		pinnedCPU += consumers.NodeCPU
+	}
+	if pinnedCPU != 2800 || pinned.ID() != pinnedID {
+		t.Fatalf("new collection replaced pinned reservations: %+v %d", pinned, pinnedCPU)
+	}
+	empty := newer.Add(time.Second)
+	manifest(empty, 0)
+	sample = capacitySampleForTest(t, f, cluster)
+	totals, err = f.client.CapacityTotals(t.Context(), *sample, CapacityScope{Group: CapacityByWorkspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sample.At.Equal(empty) || len(totals) != 0 {
+		t.Fatalf("empty complete collection retains old pods: %+v %+v", sample, totals)
+	}
+	if sample = capacitySampleForTest(t, f, "other-cluster"); sample != nil {
+		t.Fatalf("cross-cluster coverage=%+v", sample)
+	}
+}
+
+func TestWorkspaceDrillDownKeepsWholeNodeTotals(t *testing.T) {
+	t.Parallel()
+	f := newQueryFixture(t)
+	const cluster, source = "drill-cluster", "drill-source"
+	at := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Minute)
+	insert := func(metric string, value float64, labels map[string]string) {
+		t.Helper()
+		attrs := map[string]string{
+			workspaceAttributeKey:    systemtenant.WorkspaceID,
+			retentionAttributeKey:    "1",
+			capacityClusterAttribute: cluster,
+			capacitymetrics.Interval: capacityTestInterval,
+		}
+		if err := f.conn.Exec(t.Context(), `INSERT INTO otel_metrics_gauge
+(ResourceAttributes,MetricName,Attributes,TimeUnix,Value) VALUES (?,?,?,fromUnixTimestamp64Milli(?),?)`,
+			attrs, metric, labels, at.UnixMilli(), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pods := []struct {
+		workspace, resource string
+		cpu                 float64
+	}{{testWorkspaceID, testResourceID, 0.3}, {testOtherWorkspaceID, "other-resource", 0.7}, {"", "", 0.1}}
+	insert(capacitymetrics.Pods, float64(len(pods)), map[string]string{capacitymetrics.Source: source})
+	for i, pod := range pods {
+		labels := map[string]string{
+			capacitymetrics.Source:    source,
+			capacitymetrics.PodUID:    strconv.Itoa(i),
+			capacitymetrics.Node:      capacityTestNodeA,
+			capacitymetrics.Workspace: pod.workspace,
+			capacitymetrics.Resource:  pod.resource,
+		}
+		insert(capacitymetrics.CPU, pod.cpu, labels)
+		insert(capacitymetrics.Memory, 1<<20, labels)
+	}
+	sample := capacitySampleForTest(t, f, cluster)
+	if sample == nil {
+		t.Fatal("collection incomplete")
+	}
+	page, err := f.client.CapacityConsumers(
+		t.Context(),
+		*sample,
+		CapacityConsumerQuery{Node: capacityTestNodeA, Workspace: testWorkspaceID, Limit: 10},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.NodeCPU != 1100 {
+		t.Fatalf("node total followed the workspace filter: %+v", page)
+	}
+	if len(page.Top) != 1 || page.Top[0].CPU != 300 {
+		t.Fatalf("workspace consumers: %+v", page)
+	}
+}
+
+func TestNodeCapacityRetainsMissingDimensionsAndOwnFreshness(t *testing.T) {
+	t.Parallel()
+	f := newQueryFixture(t)
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	for _, row := range []struct {
+		node, metric string
+		at           time.Time
+		value        float64
+	}{
+		{capacityTestNodeA, "k8s.node.allocatable_cpu", at, 4},
+		{capacityTestNodeA, "k8s.node.allocatable_memory", at, 8 << 30},
+		{capacityTestNodeA, "k8s.node.condition_ready", at, 1},
+		{capacityTestNodeB, "k8s.node.allocatable_cpu", at.Add(-10 * time.Minute), 2},
+		{"unknown-node", "k8s.node.condition_ready", at, -1},
+	} {
+		attrs := map[string]string{
+			workspaceAttributeKey:    systemtenant.WorkspaceID,
+			retentionAttributeKey:    "1",
+			capacityClusterAttribute: "native-cluster",
+			nativeNodeAttribute:      row.node,
+			capacitymetrics.Interval: capacityTestInterval,
+		}
+		if err := f.conn.Exec(
+			t.Context(),
+			`INSERT INTO otel_metrics_gauge (ResourceAttributes,MetricName,TimeUnix,Value)
+VALUES (?,?,fromUnixTimestamp64Milli(?),?)`,
+			attrs,
+			row.metric,
+			row.at.UnixMilli(),
+			row.value,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := f.client.CapacityNodes(t.Context(), "native-cluster", "", false, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := page.Nodes
+	if len(rows) != 3 {
+		t.Fatalf("nodes=%+v", rows)
+	}
+	for _, row := range rows {
+		switch row.Name {
+		case capacityTestNodeA:
+			if nativeNode(row) != "cpu=4000 memory=8589934592 ready=true stale=false" {
+				t.Fatalf("fresh node=%+v", row)
+			}
+		case "unknown-node":
+			if row.Ready != nil {
+				t.Fatalf("receiver unknown condition was treated as ready: %+v", row)
+			}
+		case capacityTestNodeB:
+			if nativeNode(row) != "cpu=2000 memory=- ready=- stale=true" {
+				t.Fatalf("missing dimensions represented as zero=%+v", row)
+			}
+		}
+	}
+}
+
+func TestCapacityKeepsClustersAndInventoriesIndependent(t *testing.T) {
+	t.Parallel()
+	f := newQueryFixture(t)
+	at := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Minute)
+	const source = "fleet-source"
+	insert := func(cluster, metric string, value float64, labels map[string]string) {
+		t.Helper()
+		attrs := map[string]string{
+			workspaceAttributeKey:    systemtenant.WorkspaceID,
+			retentionAttributeKey:    "1",
+			capacityClusterAttribute: cluster,
+			nativeNodeAttribute:      capacityTestNodeA,
+			capacitymetrics.Interval: capacityTestInterval,
+		}
+		if err := f.conn.Exec(t.Context(), `INSERT INTO otel_metrics_gauge
+(ResourceAttributes,MetricName,Attributes,TimeUnix,Value) VALUES (?,?,?,fromUnixTimestamp64Milli(?),?)`,
+			attrs, metric, labels, at.UnixMilli(), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels := map[string]string{
+		capacitymetrics.Source:      source,
+		capacitymetrics.PodUID:      "same-uid",
+		capacitymetrics.Node:        capacityTestNodeA,
+		capacitymetrics.Workspace:   testWorkspaceID,
+		capacitymetrics.Resource:    testResourceID,
+		capacitymetrics.Environment: testEnvironmentID,
+	}
+	for _, cluster := range []string{capacityFleetRuntime, capacityFleetBuild, capacityFleetPartial, capacityFleetEmpty} {
+		insert(cluster, "k8s.node.allocatable_cpu", 4, nil)
+		expected := 1.0
+		if cluster == capacityFleetEmpty {
+			expected = 0
+		}
+		insert(cluster, capacitymetrics.Pods, expected, map[string]string{capacitymetrics.Source: source})
+		if cluster == capacityFleetEmpty {
+			continue
+		}
+		points := map[string]string{}
+		maps.Copy(points, labels)
+		if cluster == capacityFleetBuild {
+			points[capacitymetrics.Environment] = ""
+			points[capacitymetrics.Build] = "standalone-build"
+		}
+		insert(cluster, capacitymetrics.CPU, 0.5, points)
+		if cluster != capacityFleetPartial {
+			insert(cluster, capacitymetrics.Memory, 128<<20, points)
+		}
+	}
+	for cluster, requested := range map[string]int64{
+		capacityFleetRuntime: 500, capacityFleetBuild: 500, capacityFleetEmpty: 0,
+		capacityFleetPartial: -1, "fleet-missing": -1,
+	} {
+		page, err := f.client.CapacityNodes(t.Context(), cluster, "", false, 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if requested < 0 {
+			if page.Sample != nil {
+				t.Fatalf("unknown cluster %s presented as complete: %+v", cluster, page)
+			}
+			continue
+		}
+		oneNode := page.Sample != nil && len(page.Nodes) == 1
+		if !oneNode || page.Nodes[0].RequestedCPU != requested {
+			t.Fatalf("cluster %s reservations=%+v", cluster, page)
+		}
+	}
+	totals, samples, err := f.client.CapacityInventory(
+		t.Context(),
+		[]string{capacityFleetRuntime, capacityFleetBuild, capacityFleetPartial, capacityFleetEmpty},
+		CapacityScope{
+			Group:       CapacityByResource,
+			Workspace:   testWorkspaceID,
+			Environment: testEnvironmentID,
+			Resources:   []string{testResourceID},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := len(samples) == 3 && len(totals) == 1 && totals[0].Resources == 1
+	if !merged || reservedCPU(totals[0]) != [2]int64{500, 500} {
+		t.Fatalf("inventory duplicates cross-cluster UID or mixes builds: %+v %+v", samples, totals)
+	}
+	totals, _, err = f.client.CapacityInventory(
+		t.Context(),
+		[]string{capacityFleetRuntime},
+		CapacityScope{Group: CapacityByWorkspace, Workspaces: []string{}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(totals) != 0 {
+		t.Fatalf("empty authorized workspace set leaked totals: %+v", totals)
+	}
+}
+
+func capacitySampleForTest(t *testing.T, f *queryFixture, cluster string) *CapacitySample {
+	t.Helper()
+	samples, err := f.client.capacitySamples(t.Context(), []string{cluster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) == 0 {
+		return nil
+	}
+	return &samples[0]
+}
+
+func reservedAmounts(row CapacityTotals) [4]int64 {
+	return [4]int64{row.CPU, row.Memory, row.BuildCPU, row.BuildMemory}
+}
+
+func reservedCPU(row CapacityTotals) [2]int64 { return [2]int64{row.CPU, row.BuildCPU} }
+
+// nativeNode renders a node's native capacity, with "-" for an unreported dimension.
+func nativeNode(node NodeCapacity) string {
+	value := func(v *int64) string {
+		if v == nil {
+			return "-"
+		}
+		return strconv.FormatInt(*v, 10)
+	}
+	ready := "-"
+	if node.Ready != nil {
+		ready = strconv.FormatBool(*node.Ready)
+	}
+	return fmt.Sprintf("cpu=%s memory=%s ready=%s stale=%t", value(node.CPU), value(node.Memory), ready, node.Stale)
+}
+
+func TestCapacitySampleSearchChecksIncompleteCollectionsInBatches(t *testing.T) {
+	t.Parallel()
+	f := newQueryFixture(t)
+	const cluster, source, incomplete = "many-incomplete", "batch-source", 40
+	complete := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
+	insert := func(at time.Time, metric string, value float64) {
+		t.Helper()
+		attrs := map[string]string{
+			workspaceAttributeKey:    systemtenant.WorkspaceID,
+			retentionAttributeKey:    "1",
+			capacityClusterAttribute: cluster,
+			capacitymetrics.Interval: capacityTestInterval,
+		}
+		labels := map[string]string{capacitymetrics.Source: source}
+		if metric != capacitymetrics.Pods {
+			labels[capacitymetrics.PodUID] = "batch-uid"
+			labels[capacitymetrics.Node] = capacityTestNodeA
+		}
+		if err := f.conn.Exec(t.Context(), `INSERT INTO otel_metrics_gauge
+(ResourceAttributes,MetricName,Attributes,TimeUnix,Value) VALUES (?,?,?,fromUnixTimestamp64Milli(?),?)`,
+			attrs, metric, labels, at.UnixMilli(), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(complete, capacitymetrics.Pods, 1)
+	insert(complete, capacitymetrics.CPU, 0.5)
+	insert(complete, capacitymetrics.Memory, 128<<20)
+	// Each newer collection lost its memory point.
+	for i := 1; i <= incomplete; i++ {
+		at := complete.Add(time.Duration(i) * time.Minute)
+		insert(at, capacitymetrics.Pods, 1)
+		insert(at, capacitymetrics.CPU, 0.5)
+	}
+	comment := "capacity-search-" + uuid.NewString()
+	ctx := chdriver.Context(t.Context(), chdriver.WithSettings(chdriver.Settings{"log_comment": comment}))
+	samples, err := f.client.capacitySamples(ctx, []string{cluster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) != 1 || !samples[0].At.Equal(complete) {
+		t.Fatalf("newest complete collection: %+v", samples)
+	}
+	if err = f.conn.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	var queries uint64
+	if err = f.conn.QueryRow(t.Context(), `SELECT count() FROM system.query_log
+WHERE log_comment=? AND type='QueryFinish'`, comment).Scan(&queries); err != nil {
+		t.Fatal(err)
+	}
+	if queries > 10 {
+		t.Fatalf("%d queries to pass %d incomplete collections", queries, incomplete)
+	}
+}
