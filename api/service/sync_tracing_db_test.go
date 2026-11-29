@@ -18,16 +18,26 @@ import (
 
 func waitForSpan(t *testing.T, recorder *tracetest.SpanRecorder, name string) sdktrace.ReadOnlySpan {
 	t.Helper()
+	return waitForSpans(t, recorder, name, 1)[0]
+}
+
+func waitForSpans(t *testing.T, recorder *tracetest.SpanRecorder, name string, count int) []sdktrace.ReadOnlySpan {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	var found []sdktrace.ReadOnlySpan
 	for time.Now().Before(deadline) {
+		found = found[:0]
 		for _, span := range recorder.Ended() {
 			if span.Name() == name {
-				return span
+				found = append(found, span)
 			}
+		}
+		if len(found) >= count {
+			return found
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("no ended %s span", name)
+	t.Fatalf("%d ended %s spans, want %d", len(found), name, count)
 	return nil
 }
 
@@ -40,13 +50,16 @@ func TestSyncSpansStartTheirOwnTracesLinkedToTheDeployRequest(t *testing.T) {
 		t.Fatalf("deploy: %v", err)
 	}
 	stream := openSync(t.Context(), t, client, f.clusterID)
-	got := nextResult(t, stream)
-	if got.err != nil || got.msg.GetApply() == nil {
-		t.Fatalf("stream got %v, %v; want an Apply", got.msg, got.err)
+	for range 2 {
+		got := nextResult(t, stream)
+		if got.err != nil || got.msg.GetApply() == nil {
+			t.Fatalf("stream got %v, %v; want an Apply", got.msg, got.err)
+		}
+		if want := tracing.Traceparent(request); got.msg.GetApply().GetTraceparent() != want {
+			t.Errorf("Apply traceparent = %q, want the deploy request's %q", got.msg.GetApply().GetTraceparent(), want)
+		}
 	}
-	if want := tracing.Traceparent(request); got.msg.GetApply().GetTraceparent() != want {
-		t.Errorf("Apply traceparent = %q, want the deploy request's %q", got.msg.GetApply().GetTraceparent(), want)
-	}
+	waitForSpans(t, recorder, syncApplySpan, 2)
 	placement := f.placement(t, f.clusterID)
 	session := newSyncSession(f.agentServer(), f.clusterID, func(*agentv1.SyncResponse) error { return nil })
 	session.generation = f.syncGeneration(t)
@@ -71,8 +84,10 @@ func TestSyncSpansStartTheirOwnTracesLinkedToTheDeployRequest(t *testing.T) {
 			t.Errorf("%s continues the deploy request's trace instead of starting its own", name)
 		}
 		links := span.Links()
-		if len(links) != 1 || links[0].SpanContext.SpanID() != origin.SpanID() ||
-			links[0].SpanContext.TraceID() != origin.TraceID() {
+		if len(links) != 1 {
+			t.Fatalf("%s links = %v, want one link to the deploy request's span %s", name, links, origin.SpanID())
+		}
+		if links[0].SpanContext.SpanID() != origin.SpanID() || links[0].SpanContext.TraceID() != origin.TraceID() {
 			t.Errorf("%s links = %v, want the deploy request's span %s", name, links, origin.SpanID())
 		}
 		placementID := ""
