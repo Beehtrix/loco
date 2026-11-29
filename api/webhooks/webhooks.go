@@ -105,10 +105,13 @@ func NewClient(cfg Config, allowPrivate bool) *http.Client {
 	}
 }
 
-// Source is who made an audit record, or which component reported an event.
+// Source is who made an audit record, or which component reported an event. A principal carries
+// the name and email its audit record holds.
 type Source struct {
-	Type string     `json:"type"`
-	ID   *uuid.UUID `json:"id,omitempty"`
+	Type  string     `json:"type"`
+	ID    *uuid.UUID `json:"id,omitempty"`
+	Name  string     `json:"name,omitempty"`
+	Email string     `json:"email,omitempty"`
 }
 
 type Subject struct {
@@ -120,22 +123,24 @@ type Subject struct {
 const recordAudit = "audit"
 
 type Payload struct {
-	ID            uuid.UUID       `json:"id"`
-	Type          string          `json:"type"`
-	Seq           int64           `json:"seq"`
-	CreatedAt     time.Time       `json:"createdAt"`
-	OrgID         *uuid.UUID      `json:"orgId,omitempty"`
-	WorkspaceID   *uuid.UUID      `json:"workspaceId,omitempty"`
-	ResourceID    *uuid.UUID      `json:"resourceId,omitempty"`
-	EnvironmentID *uuid.UUID      `json:"environmentId,omitempty"`
-	Actor         *Source         `json:"actor,omitempty"`
-	Producer      *Source         `json:"producer,omitempty"`
-	Subject       Subject         `json:"subject"`
-	Reason        string          `json:"reason,omitempty"`
-	Message       string          `json:"message,omitempty"`
-	RequestID     string          `json:"requestId,omitempty"`
-	Data          json.RawMessage `json:"data"`
-	Changes       json.RawMessage `json:"changes,omitempty"`
+	ID            uuid.UUID  `json:"id"`
+	Type          string     `json:"type"`
+	Seq           int64      `json:"seq"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	OrgID         *uuid.UUID `json:"orgId,omitempty"`
+	WorkspaceID   *uuid.UUID `json:"workspaceId,omitempty"`
+	ResourceID    *uuid.UUID `json:"resourceId,omitempty"`
+	EnvironmentID *uuid.UUID `json:"environmentId,omitempty"`
+	Actor         *Source    `json:"actor,omitempty"`
+	Producer      *Source    `json:"producer,omitempty"`
+	// Initiator is the principal that requested the build or deployment an event is about.
+	Initiator *Source         `json:"initiator,omitempty"`
+	Subject   Subject         `json:"subject"`
+	Reason    string          `json:"reason,omitempty"`
+	Message   string          `json:"message,omitempty"`
+	RequestID string          `json:"requestId,omitempty"`
+	Data      json.RawMessage `json:"data"`
+	Changes   json.RawMessage `json:"changes,omitempty"`
 }
 
 func payloadFrom(row genDb.GetWebhookDeliveryPayloadRow) Payload {
@@ -156,11 +161,16 @@ func payloadFrom(row genDb.GetWebhookDeliveryPayloadRow) Payload {
 	if string(row.Changes) != "{}" {
 		p.Changes = json.RawMessage(row.Changes)
 	}
-	source := &Source{Type: row.SourceType, ID: row.SourceID}
+	source := &Source{Type: row.SourceType, ID: row.SourceID, Name: row.SourceName, Email: row.SourceEmail}
 	if row.Record == recordAudit {
 		p.Actor = source
 	} else {
 		p.Producer = source
+	}
+	if row.InitiatorType != "" {
+		p.Initiator = &Source{
+			Type: row.InitiatorType, ID: row.InitiatorID, Name: row.InitiatorName, Email: row.InitiatorEmail,
+		}
 	}
 	if row.SubjectType != nil {
 		p.Subject.Type = *row.SubjectType

@@ -23,6 +23,7 @@ type Querier interface {
 	BumpResourceEnvironmentRevisions(ctx context.Context, id uuid.UUID) error
 	CancelBuild(ctx context.Context, arg CancelBuildParams) (CancelBuildRow, error)
 	CancelOrgActiveBuilds(ctx context.Context, arg CancelOrgActiveBuildsParams) ([]CancelOrgActiveBuildsRow, error)
+	// Each canceled build names a new audit record ID, which the caller records.
 	CancelOtherActiveBuilds(ctx context.Context, arg CancelOtherActiveBuildsParams) ([]CancelOtherActiveBuildsRow, error)
 	ChangePlacementProblemReason(ctx context.Context, arg ChangePlacementProblemReasonParams) (int64, error)
 	CheckDomainAvailability(ctx context.Context, domain string) (bool, error)
@@ -185,7 +186,9 @@ type Querier interface {
 	GetUserWithActivity(ctx context.Context, id uuid.UUID) (GetUserWithActivityRow, error)
 	// what users have scope z on entity y?
 	GetUsersWithScopeOnEntity(ctx context.Context, arg GetUsersWithScopeOnEntityParams) ([]uuid.UUID, error)
-	// The delivery's event with its producer, or its audit record with the principal, the target as subject and its changes.
+	// The delivery's event with its producer and, for a build or deployment, the principal that requested
+	// it; or its audit record with the principal, the target as subject and its changes. Principals carry
+	// the name and email the audit record holds.
 	GetWebhookDeliveryPayload(ctx context.Context, id uuid.UUID) (GetWebhookDeliveryPayloadRow, error)
 	GetWorkspaceByIDQuery(ctx context.Context, id uuid.UUID) (GetWorkspaceByIDQueryRow, error)
 	GetWorkspaceDefaultEnvironment(ctx context.Context, workspaceID uuid.UUID) (Environment, error)
@@ -201,7 +204,6 @@ type Querier interface {
 	IsLiveRegion(ctx context.Context, region string) (bool, error)
 	IsOrgMember(ctx context.Context, arg IsOrgMemberParams) (bool, error)
 	IsOrgMemberEmail(ctx context.Context, arg IsOrgMemberEmailParams) (bool, error)
-	ListAPITokenNames(ctx context.Context, ids []uuid.UUID) ([]ListAPITokenNamesRow, error)
 	ListAPITokensForEntity(ctx context.Context, arg ListAPITokensForEntityParams) ([]ListAPITokensForEntityRow, error)
 	// Keep these predicates aligned with OrgAdminHasNoActiveSuccessor, which DeleteUser checks.
 	ListAccountDeletionBlockingOrganizations(ctx context.Context, arg ListAccountDeletionBlockingOrganizationsParams) ([]ListAccountDeletionBlockingOrganizationsRow, error)
@@ -209,6 +211,7 @@ type Querier interface {
 	ListActiveBuildSourceKeys(ctx context.Context, keys []string) ([]string, error)
 	ListAdminClusters(ctx context.Context) ([]ListAdminClustersRow, error)
 	ListAdminRegions(ctx context.Context) ([]ListAdminRegionsRow, error)
+	ListAuditPrincipals(ctx context.Context, ids []uuid.UUID) ([]AuditPrincipal, error)
 	ListBuildStatesByIDs(ctx context.Context, ids []uuid.UUID) ([]ListBuildStatesByIDsRow, error)
 	ListBuildTagStates(ctx context.Context, ids []uuid.UUID) ([]ListBuildTagStatesRow, error)
 	ListBuildingDeployments(ctx context.Context, buildID string) ([]Deployment, error)
@@ -273,6 +276,7 @@ type Querier interface {
 	ListResourcesRunningOutsideEnvironment(ctx context.Context, arg ListResourcesRunningOutsideEnvironmentParams) ([]uuid.UUID, error)
 	ListSecretCiphertexts(ctx context.Context, arg ListSecretCiphertextsParams) ([]ListSecretCiphertextsRow, error)
 	ListSecretSizes(ctx context.Context, environmentID uuid.UUID) ([]ListSecretSizesRow, error)
+	// Who last set each secret: the user, or the entity that owns the token that set it.
 	ListSecrets(ctx context.Context, environmentID uuid.UUID) ([]ListSecretsRow, error)
 	ListSessionsForUser(ctx context.Context, userID uuid.UUID) ([]ListSessionsForUserRow, error)
 	ListSystemRoleEntriesExcept(ctx context.Context, arg ListSystemRoleEntriesExceptParams) ([]ListSystemRoleEntriesExceptRow, error)

@@ -99,23 +99,30 @@ WHERE d.id IN (
 RETURNING d.id, d.attempts;
 
 -- name: GetWebhookDeliveryPayload :one
--- The delivery's event with its producer, or its audit record with the principal, the target as subject and its changes.
+-- The delivery's event with its producer and, for a build or deployment, the principal that requested
+-- it; or its audit record with the principal, the target as subject and its changes. Principals carry
+-- the name and email the audit record holds.
 SELECT d.id, w.id AS webhook_id, w.url, w.provider, w.kek_id, w.wrapped_dek,
        w.secret, w.previous_secret, w.previous_secret_expires_at, w.kind,
        'event'::text AS record, e.seq, e.id AS event_id, e.type, e.org_id, e.workspace_id, e.resource_id,
        e.environment_id, e.producer_type::text AS source_type, e.producer_id AS source_id,
        e.subject_type, e.subject_id, e.reason, e.message, e.request_id, e.traceparent, e.data, '{}'::jsonb AS changes,
-       e.recorded_at
+       e.recorded_at, ''::text AS source_name, ''::text AS source_email,
+       COALESCE(ia.principal_type::text, '')::text AS initiator_type, ia.principal_id AS initiator_id,
+       COALESCE(ia.principal_name, '')::text AS initiator_name, COALESCE(ia.principal_email, '')::text AS initiator_email
 FROM webhook_deliveries d
 JOIN webhooks w ON w.id = d.webhook_id
 JOIN events e ON e.seq = d.event_seq
+LEFT JOIN builds sb ON e.subject_type = 'build' AND sb.id = e.subject_id
+LEFT JOIN deployments sd ON e.subject_type = 'deployment' AND sd.id = e.subject_id
+LEFT JOIN audit_log ia ON ia.id = COALESCE(sb.requested_by_audit_id, sd.requested_by_audit_id)
 WHERE d.id = $1
 UNION ALL
 SELECT d.id, w.id, w.url, w.provider, w.kek_id, w.wrapped_dek,
        w.secret, w.previous_secret, w.previous_secret_expires_at, w.kind,
        'audit', a.seq, a.id, a.action, a.org_id, a.workspace_id, a.resource_id, a.environment_id,
        a.principal_type::text, a.principal_id, a.target_type, a.target_id, '', '', a.request_id, a.traceparent,
-       a.data, a.changes, a.occurred_at
+       a.data, a.changes, a.occurred_at, a.principal_name, a.principal_email, ''::text, NULL::uuid, ''::text, ''::text
 FROM webhook_deliveries d
 JOIN webhooks w ON w.id = d.webhook_id
 JOIN audit_log a ON a.seq = d.audit_seq

@@ -191,6 +191,10 @@ def fixture():
         f"INSERT INTO user_scopes (user_id,scope,entity_type,entity_id) VALUES ('{state['users']['resource_reader']['id']}','read','resource','{resource}');",
     ]
     owner_id = state["users"]["owner"]["id"]
+    build_audit = str(uuid.uuid4())
+    rows.append(
+        evidence.user_audit_sql(build_audit, owner_id, "cli_session", "build.requested")
+    )
     build_rows = (
         ("awaiting", "awaiting_upload", ""),
         ("running", "running", ""),
@@ -214,7 +218,7 @@ def fixture():
             else "NULL"
         )
         rows.append(
-            f"INSERT INTO builds (method, origin_environment_id, platform, id,resource_id,status,source_type,source_key,source_size,dockerfile_path,context,image_repository,image_digest,message,created_by,created_at,started_at,finished_at) VALUES ('cli', '{production}', 'linux/amd64', '{builds[name]}','{resource}','{status}','upload','pilot/{builds[name]}',1024,'Dockerfile','.','example.invalid/browser-pilot',{digest},'{message}','{owner_id}',NOW()-INTERVAL '{minutes} minutes',{started},{finished});"
+            f"INSERT INTO builds (origin_environment_id, platform, id,resource_id,status,source_type,source_key,source_size,dockerfile_path,context,image_repository,image_digest,message,requested_by_audit_id,created_at,started_at,finished_at) VALUES ('{production}', 'linux/amd64', '{builds[name]}','{resource}','{status}','upload','pilot/{builds[name]}',1024,'Dockerfile','.','example.invalid/browser-pilot',{digest},'{message}','{build_audit}',NOW()-INTERVAL '{minutes} minutes',{started},{finished});"
         )
     rows.append(f"UPDATE deployments SET started_at=NULL WHERE id='{release_ids[3]}';")
     rows.append(
@@ -408,6 +412,10 @@ with session(out) as browser:
         spec_dialog.get_by_role("button", name="Download spec", exact=True)
     ).to_have_attribute("title", f"Download deployment-{older}.yaml")
     scroller = spec_dialog.locator('[data-slot="spec-body"]')
+    # The dialog scales in; measure once its opening animation has finished.
+    spec_dialog.evaluate(
+        "node => Promise.allSettled(node.getAnimations({subtree: true}).map(animation => animation.finished))"
+    )
     title_bar = spec_dialog.get_by_role("heading").locator("..").bounding_box()
     assert abs(scroller.bounding_box()["y"] - title_bar["y"] - title_bar["height"]) <= 2
     for name in ("Wrap lines", "Copy spec"):

@@ -120,13 +120,13 @@ Core sends no email. A deployment that wants invitation email consumes `invitati
 | `expires_at` | Invitation expiry in UTC, formatted as RFC3339 |
 | `link` | Sign-in URL: `WEB_URL` plus `/login?login_hint=` and the URL-encoded invitee email |
 
-The enclosing event includes `orgId`, `subject.type` (`invitation`), and `subject.id` (the invitation ID). Its `actor` identifies the user who performed the action; a resend can have a different actor from the original inviter.
+The enclosing event includes `orgId`, `subject.type` (`invitation`), and `subject.id` (the invitation ID). Its `actor` identifies the user who performed the action, with the `name` and `email` its audit record holds; a resend can have a different actor from the original inviter.
 
 `invitation.created` records a new invitation. `invitation.resent` extends an open invitation's expiry, including an expired invitation that has not been revoked or claimed, and records the renewed expiry. Both changes and their events commit together. Claimed or revoked invitations cannot be resent. Invitation responses always include the link to copy; webhook delivery results do not change an invitation.
 
 ## Failure events
 
-`deployment.failed` records a deployment entering the failed status, which happens once a region of it fails. `deployment.crashed` records a deployment whose replica restarted more often than its failure policy allows: a first version Loco stopped during its rollout, or a running version whose replica keeps restarting, once per transition; its data matches `deployment.failed`. When the previous version takes over, because its replicas still run or it proved itself by serving for the health window, the stopped deployment fails and records `deployment.failed` instead, as does a deployment that missed its deploy timeout. Both carry `restarts`, the replica's restarts since it last stayed up for the health window, when Loco stopped the version for restarts. `build.failed` records a failed build. Their `actor` is whoever created the deployment or build: `user` with the user ID, or `api_token` with the token ID. `build.succeeded` carries the same actor. Both carry these `data` fields:
+`deployment.failed` records a deployment entering the failed status, which happens once a region of it fails. `deployment.crashed` records a deployment whose replica restarted more often than its failure policy allows: a first version Loco stopped during its rollout, or a running version whose replica keeps restarting, once per transition; its data matches `deployment.failed`. When the previous version takes over, because its replicas still run or it proved itself by serving for the health window, the stopped deployment fails and records `deployment.failed` instead, as does a deployment that missed its deploy timeout. Both carry `restarts`, the replica's restarts since it last stayed up for the health window, when Loco stopped the version for restarts. `build.failed` records a failed build. Their `producer` is the component that reported it, and their `initiator` is whoever requested the deployment or build: `type` is `user` with the user's `id`, `name` and `email`, or `api_token` with the token's `id` and `name`. The name and email are those the request's audit record holds, so renaming or deleting the user leaves them unchanged. Every event about a build or deployment carries `initiator`, `build.succeeded` included. Both carry these `data` fields:
 
 | Field | Value |
 | --- | --- |
@@ -134,15 +134,12 @@ The enclosing event includes `orgId`, `subject.type` (`invitation`), and `subjec
 | `resource_name` | Resource name |
 | `buildId` | Build ID; on `deployment.failed`, only when the deployment runs a build |
 | `message` | Failure message |
-| `creator_id` | ID of the user who created it, or of the user who created the API token |
-| `creator_name` | That user's name, or an empty string when unset |
-| `creator_email` | That user's email address |
 
-The `creator_*` fields are absent when that user no longer exists, and on `deployment.failed` also when the API token no longer exists. `deployment.failed` also carries `deploymentId`, `environmentId` and `regions`, the regions that failed. `deployment.ready` carries the same fields, with every region the deployment runs in, and `deployment.created` carries `regions`, the regions it targets. `build.failed` also carries `reason`: `source_upload_expired` when the source was not uploaded before its upload URL expired, otherwise `build_failed`.
+`deployment.failed` also carries `deploymentId`, `environmentId` and `regions`, the regions that failed. `deployment.ready` carries the same fields, with every region the deployment runs in, and `deployment.created` carries `regions`, the regions it targets. `build.failed` also carries `reason`: `source_upload_expired` when the source was not uploaded before its upload URL expired, otherwise `build_failed`.
 
 ## Cancellation events
 
-`deployment.canceled` records a deployment that ended `canceled`, once. Its `subject.id` is the deployment ID and `data.deploymentId` repeats it. When a user or API token canceled it, `actor` is that caller, and `data.regionsReverted` and `data.regionsKept` list the regions that went back to the previous deployment and the regions that kept this one, and `data.rollbackDeploymentIds` lists the rollback deployments queued for the kept regions. When a newer deployment replaced it, `actor.type` is `system` and `data.supersededBy` is the newer deployment's ID.
+`deployment.canceled` records a deployment that ended `canceled`, once. Its `subject.id` is the deployment ID and `data.deploymentId` repeats it. When a user or API token canceled it, the `deployment.cancel_requested` audit record names that caller, `data.regionsReverted` and `data.regionsKept` list the regions that went back to the previous deployment and the regions that kept this one, and `data.rollbackDeploymentIds` lists the rollback deployments queued for the kept regions. When a newer deployment replaced it, that audit record's principal is `system` and `data.supersededBy` is the newer deployment's ID.
 
 ## User deletion
 

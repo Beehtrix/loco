@@ -91,6 +91,7 @@ type fixture struct {
 	pool        *pgxpool.Pool
 	queries     *genDb.Queries
 	provider    secretkeys.Provider
+	userID      uuid.UUID
 	orgID       uuid.UUID
 	workspaceID uuid.UUID
 	other       uuid.UUID
@@ -124,6 +125,7 @@ func newFixture(t *testing.T) *fixture {
 		pool:        pool,
 		queries:     q,
 		provider:    newKeyProvider(t),
+		userID:      user.ID,
 		orgID:       org.ID,
 		workspaceID: workspace,
 		other:       other,
@@ -388,6 +390,75 @@ func TestEventsFanOutToMatchingWebhooks(t *testing.T) {
 	}
 	if again, againErr := d.DispatchDue(t.Context()); againErr != nil || again != 0 {
 		t.Fatalf("redelivered %d succeeded deliveries (%v)", again, againErr)
+	}
+}
+
+func TestDeploymentDeliveriesNameTheRequester(t *testing.T) {
+	f := newFixture(t)
+	hook, secret := f.webhook(t, f.workspaceID)
+	got := newReceiver(t, secret)
+	f.setURL(t, hook.ID, got.srv.URL)
+	var resourceID, deploymentID uuid.UUID
+	if err := f.pool.QueryRow(t.Context(), `
+WITH a AS (
+    INSERT INTO audit_log (action, workspace_id, principal_type, principal_id, principal_name, principal_email,
+                           credential_type)
+    VALUES ('deployment.requested', $1, 'user', $2, 'Ada Owner', 'owner@acme.test', 'session') RETURNING id
+), e AS (
+    INSERT INTO environments (workspace_id, slug, name, created_by) VALUES ($1, 'prod', 'prod', $2) RETURNING id
+), r AS (
+    INSERT INTO resources (workspace_id, slug, name, type, description, created_by)
+    VALUES ($1, 'svc', 'svc', 'service', '', $2) RETURNING id
+), d AS (
+    INSERT INTO deployments (resource_id, status, environment_id, spec, spec_version, trigger, requested_by_audit_id)
+    SELECT r.id, 'deploying', e.id, '{}', 1, 'deploy', a.id FROM r, e, a RETURNING id
+)
+SELECT r.id, d.id FROM r, d`, f.workspaceID, f.userID).Scan(&resourceID, &deploymentID); err != nil {
+		t.Fatal(err)
+	}
+	for _, observation := range []events.Observation{
+		{Type: events.DeploymentReady, SubjectType: events.SubjectDeployment, SubjectID: &deploymentID},
+		{Type: events.ResourceDegraded, SubjectType: events.SubjectResource, SubjectID: &resourceID},
+	} {
+		observation.WorkspaceID, observation.ResourceID = &f.workspaceID, &resourceID
+		if err := events.Observe(t.Context(), f.queries, observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if sent, err := f.dispatcher(true).DispatchDue(t.Context()); err != nil || sent != 3 {
+		t.Fatalf("dispatch = %d, %v", sent, err)
+	}
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	payloads := map[string]webhooks.Payload{}
+	for _, p := range got.payloads {
+		payloads[p.Type] = p
+	}
+	for name, who := range map[string]*webhooks.Source{
+		"deployment.ready initiator": payloads[events.DeploymentReady].Initiator,
+		"deployment.requested actor": payloads[audit.DeploymentRequested].Actor,
+	} {
+		wantRequester(t, name, who, f.userID)
+	}
+	if degraded := payloads[events.ResourceDegraded].Initiator; degraded != nil {
+		t.Fatalf("resource.degraded initiator = %+v, want none", degraded)
+	}
+}
+
+func wantRequester(t *testing.T, name string, who *webhooks.Source, userID uuid.UUID) {
+	t.Helper()
+	if who == nil || who.Type != string(genDb.PrincipalTypeUser) {
+		t.Fatalf("%s = %+v, want the requesting user", name, who)
+	}
+	if who.ID == nil || *who.ID != userID {
+		t.Errorf("%s ID = %v, want %s", name, who.ID, userID)
+	}
+	if who.Name != "Ada Owner" {
+		t.Errorf("%s name = %q, want the audit record's Ada Owner", name, who.Name)
+	}
+	if who.Email != "owner@acme.test" {
+		t.Errorf("%s email = %q, want owner@acme.test", name, who.Email)
 	}
 }
 
