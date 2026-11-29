@@ -4,7 +4,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/google/uuid"
 	"github.com/team-loco/loco/api/events"
@@ -107,19 +110,21 @@ func TestRuntimeEventsTransitionsAndConcurrentReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(second.GetEvents()) != 1 ||
-		second.GetEvents()[0].GetData().GetFields()["reason"].GetStringValue() != string(
+		second.GetEvents()[0].GetReason() != string(
 			locov1alpha1.ProblemRestarting,
 		) ||
 		second.GetNextPageToken() != "" {
 		t.Fatalf("second = %v", second)
 	}
 	for _, event := range append(first.Events, second.GetEvents()...) {
-		if event.GetEnvironmentId() != f.envID.String() || event.GetResourceId() != f.resourceID.String() ||
-			event.GetActorType() != events.ActorSystem {
+		if event.GetEnvironmentId() != f.envID.String() || event.GetResourceId() != f.resourceID.String() {
 			t.Fatalf("scope = %v", event)
 		}
-		if event.GetData().GetFields()["reason"].GetStringValue() == string(locov1alpha1.ProblemRestarting) &&
-			event.GetData().GetFields()["message"].GetStringValue() != restartMessage {
+		agent := &eventv1.Producer{Type: string(genDb.ProducerTypeAgent), Id: f.clusterID.String()}
+		if !proto.Equal(event.GetProducer(), agent) {
+			t.Fatalf("producer = %v, want the agent on %s", event.GetProducer(), f.clusterID)
+		}
+		if event.GetReason() == string(locov1alpha1.ProblemRestarting) && event.GetMessage() != restartMessage {
 			t.Fatalf("degradation message = %v, want %q", event, restartMessage)
 		}
 	}
@@ -182,7 +187,7 @@ func TestListRuntimeEventTimeBoundariesAtEveryScope(t *testing.T) {
 	if err != nil || len(response.GetEvents()) != 1 {
 		t.Fatalf("initial = %v (%v)", response, err)
 	}
-	at := response.GetEvents()[0].GetCreatedAt()
+	at := response.GetEvents()[0].GetOccurredAt()
 	scopes := []genDb.EntityType{genDb.EntityTypeResource, genDb.EntityTypeWorkspace, genDb.EntityTypeOrganization}
 	for _, scope := range scopes {
 		if scope == genDb.EntityTypeWorkspace {

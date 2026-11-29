@@ -126,6 +126,7 @@ func (s *SourceSweeper) sweepAll(ctx context.Context, result *SourceSweepResult)
 }
 
 func (s *SourceSweeper) expireUploads(ctx context.Context) (int, error) {
+	ctx = events.WithProducer(ctx, scheduler)
 	now := s.now()
 	cutoff := now.Add(-(buildsource.UploadURLTTL + s.config.UploadGrace))
 	var expired int
@@ -143,9 +144,9 @@ func (s *SourceSweeper) expireUploads(ctx context.Context) (int, error) {
 			if err := s.failDeployments(ctx, qtx, row.ID); err != nil {
 				return err
 			}
-			if err := events.RecordBuildFailure(
-				ctx, qtx, row.ID, row.ResourceID, events.BuildFailureUploadExpired, sourceUploadExpired,
-			); err != nil {
+			if err := events.ObserveBuild(ctx, qtx, row.ID, row.ResourceID, events.Observation{
+				Type: events.BuildFailed, Reason: events.BuildFailureUploadExpired, Message: sourceUploadExpired,
+			}); err != nil {
 				return err
 			}
 		}
