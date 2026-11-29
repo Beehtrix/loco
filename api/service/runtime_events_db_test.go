@@ -25,6 +25,11 @@ func (f *deployFixture) eventCount(t *testing.T, kind string) int {
 	return n
 }
 
+const (
+	restartDetail  = "container exited with code 42"
+	restartMessage = "A replica keeps restarting. Check its logs. " + restartDetail
+)
+
 func TestRuntimeEventsTransitionsAndConcurrentReplay(t *testing.T) {
 	t.Parallel()
 	f := newDeployFixture(t)
@@ -38,7 +43,10 @@ func TestRuntimeEventsTransitionsAndConcurrentReplay(t *testing.T) {
 		Available:        true,
 		Healthy:          true,
 		Deployed:         true,
-		Problem:          &agentv1.ProblemReport{Reason: string(locov1alpha1.ProblemRestarting)},
+		Problem: &agentv1.ProblemReport{
+			Reason: string(locov1alpha1.ProblemRestarting),
+			Detail: restartDetail,
+		},
 	}
 	resource, err := f.queries.GetResourceByID(t.Context(), f.resourceID)
 	if err != nil {
@@ -110,8 +118,9 @@ func TestRuntimeEventsTransitionsAndConcurrentReplay(t *testing.T) {
 			event.GetActorType() != events.ActorSystem {
 			t.Fatalf("scope = %v", event)
 		}
-		if event.GetData().GetFields()["message"].GetStringValue() == "private Kubernetes detail" {
-			t.Fatal("diagnostics exposed")
+		if event.GetData().GetFields()["reason"].GetStringValue() == string(locov1alpha1.ProblemRestarting) &&
+			event.GetData().GetFields()["message"].GetStringValue() != restartMessage {
+			t.Fatalf("degradation message = %v, want %q", event, restartMessage)
 		}
 	}
 	var deliveries int
@@ -287,7 +296,10 @@ func TestProblemEventsAcrossPlacementRevisions(t *testing.T) {
 		Available:        true,
 		Healthy:          true,
 		Deployed:         true,
-		Problem:          &agentv1.ProblemReport{Reason: string(locov1alpha1.ProblemRestarting)},
+		Problem: &agentv1.ProblemReport{
+			Reason: string(locov1alpha1.ProblemRestarting),
+			Detail: restartDetail,
+		},
 	}
 	server := f.agentServer()
 	server.recordStatus(t.Context(), f.clusterID, 0, report)
