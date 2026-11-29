@@ -1,3 +1,8 @@
+import { useQuery as useConnectQuery } from "@connectrpc/connect-query";
+import { listResourceAllocations } from "@gen/loco/resource/v1/resource-ResourceService_connectquery";
+import type { ListResourceAllocationsResponse } from "@gen/loco/resource/v1/resource_pb";
+import { reservationLabel } from "@/lib/reservation";
+import { ReservationCoverage } from "@/components/ReservationCoverage";
 import { useTransport } from "@connectrpc/connect-query";
 import { useQuery } from "@tanstack/react-query";
 import { functionalUpdate } from "@tanstack/react-table";
@@ -104,6 +109,18 @@ export function ResourceTable({
 		draftsOnly,
 	);
 	const resources = listed.query.data?.resources ?? [];
+	const reservations = useConnectQuery(
+		listResourceAllocations,
+		{
+			workspaceId,
+			environmentId: active?.id ?? "",
+			resourceIds: resources.map((resource) => resource.id).toSorted(),
+			// The workspace build total shows even when no resource matches the filters.
+			pageSize: Math.max(resources.length, 1),
+		},
+		{ enabled: active !== undefined && listed.query.isSuccess, refetchInterval: 30_000 },
+	);
+	const reservationRows = new Map((reservations.data?.resources ?? []).map((row) => [row.resourceId, row]));
 	const deployments = useCurrentDeployments(resources);
 	const serverRows = draftsOnly ? [] : buildRows(resources, deployments, environments, active?.id);
 	const draftCount = shownDrafts(drafts, { ...filter, status: DRAFT }).length;
@@ -179,9 +196,33 @@ export function ResourceTable({
 				/>
 			}
 		>
+			<ReservationCoverage coverage={reservations.data?.coverage} />
+			<WorkspaceBuilds reservations={reservations.data} />
+			{reservations.error !== null && (
+				<div className="px-5 py-3">
+					<ErrorState
+						error={reservations.error}
+						what="resource reservations"
+						rpc={listResourceAllocations}
+						onRetry={async () => await reservations.refetch()}
+					/>
+				</div>
+			)}
 			{listed.error === null ? (
 				<>
-					<ResourceCellContext value={{ orgId, workspaceId, environments, active, nowMs, creators }}>
+					<ResourceCellContext
+						value={{
+							orgId,
+							workspaceId,
+							environments,
+							active,
+							nowMs,
+							creators,
+							reservations: reservationRows,
+							reservationCoverage: reservations.data?.coverage,
+							reservationsLoading: reservations.isLoading,
+						}}
+					>
 						<DataTable
 							table={table}
 							label="Resources"
@@ -221,5 +262,19 @@ export function ResourceTable({
 				<ErrorState error={listed.error} what="resources" rpc={listWorkspaceResources} onRetry={listed.query.refetch} />
 			)}
 		</Section>
+	);
+}
+
+/** Builds belong to the workspace, so their reservation shows once, beside the per-resource runtime columns. */
+function WorkspaceBuilds({ reservations }: { reservations: ListResourceAllocationsResponse | undefined }) {
+	if (reservations === undefined) return null;
+	const cpu = reservations.workspaceBuildCpuMillicores;
+	const memory = reservations.workspaceBuildMemoryBytes;
+	if (cpu === 0n && memory === 0n) return null;
+	return (
+		<p className="m-0 px-5 py-2 font-mono text-[12px] text-fg3" data-slot="workspace-builds">
+			Workspace builds {reservationLabel(cpu, false, reservations.coverage)} ·{" "}
+			{reservationLabel(memory, true, reservations.coverage)}
+		</p>
 	);
 }
