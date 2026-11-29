@@ -29,6 +29,8 @@ import (
 
 const (
 	testCapacityOS         = "linux"
+	testCapacityARM        = "arm64"
+	testCapacityAMD        = "amd64"
 	testCapacityTrue       = "true"
 	testCapacityPodKind    = "Pod"
 	testCapacityApp        = "app"
@@ -42,7 +44,7 @@ func TestCapacityAppliesChangesAndReplacesLostObjects(t *testing.T) {
 	inspector.capacity = &capacityWatch{ctx: ctx, ready: make(chan struct{}),
 		nodes: newCapacityStore(), pods: newCapacityStore()}
 	first := node("a", "4", "8Gi", "110")
-	first.Status.NodeInfo = corev1.NodeSystemInfo{OperatingSystem: testCapacityOS, Architecture: "arm64"}
+	first.Status.NodeInfo = corev1.NodeSystemInfo{OperatingSystem: testCapacityOS, Architecture: testCapacityARM}
 	second := first.DeepCopy()
 	second.Name = "b"
 	if err := inspector.capacity.nodes.Replace([]any{first, second}, "1"); err != nil {
@@ -85,6 +87,110 @@ func TestCapacityAppliesChangesAndReplacesLostObjects(t *testing.T) {
 	got := assertCapacity(t, inspector, 0, 0, 0, 0)
 	if len(got.GetPlatforms()) != 0 {
 		t.Fatalf("deleted node platform remained: %v", got.GetPlatforms())
+	}
+}
+
+func TestCapacityReportsFreeRoomPerSchedulableNode(t *testing.T) {
+	inspector := NewInspector(nil, "", "")
+	inspector.capacity = &capacityWatch{ctx: t.Context(), ready: make(chan struct{}),
+		nodes: newCapacityStore(), pods: newCapacityStore()}
+	close(inspector.capacity.ready)
+	linux := corev1.NodeSystemInfo{OperatingSystem: testCapacityOS, Architecture: testCapacityAMD}
+	first, second, cordoned := node("a", "4", "8Gi", "110"), node("b", "2", "4Gi", "10"), node("c", "8", "16Gi", "110")
+	tainted, evicting, preferred := node(
+		"d",
+		"8",
+		"16Gi",
+		"110",
+	), node(
+		"e",
+		"8",
+		"16Gi",
+		"110",
+	), node(
+		"f",
+		"1",
+		"1Gi",
+		"5",
+	)
+	notReady, windows := node("g", "8", "16Gi", "110"), node("h", "8", "16Gi", "110")
+	nodes := []*corev1.Node{first, second, cordoned, tainted, evicting, preferred, notReady, windows}
+	for _, n := range nodes {
+		n.Status.NodeInfo = linux
+		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	}
+	second.Status.NodeInfo.Architecture = testCapacityARM
+	windows.Status.NodeInfo.OperatingSystem = "windows"
+	cordoned.Spec.Unschedulable = true
+	tainted.Spec.Taints = []corev1.Taint{
+		{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule},
+	}
+	evicting.Spec.Taints = []corev1.Taint{{Key: "node.kubernetes.io/unreachable", Effect: corev1.TaintEffectNoExecute}}
+	preferred.Spec.Taints = []corev1.Taint{{Key: "spot", Effect: corev1.TaintEffectPreferNoSchedule}}
+	notReady.Status.Conditions[0].Status = corev1.ConditionFalse
+	objects := make([]any, 0, len(nodes))
+	for _, n := range nodes {
+		objects = append(objects, n)
+	}
+	if err := inspector.capacity.nodes.Replace(objects, "1"); err != nil {
+		t.Fatal(err)
+	}
+	inspector.capacity.pods.buildNamespace = "loco-builds"
+	web := pod("web", corev1.PodRunning, "1500m", "1Gi")
+	build := pod("build", corev1.PodRunning, "2", "2Gi")
+	build.Namespace = "loco-builds"
+	done := pod("done", corev1.PodSucceeded, "2", "2Gi")
+	onCordoned := pod("drain", corev1.PodRunning, "1", "1Gi")
+	onCordoned.Spec.NodeName = "c"
+	if err := inspector.capacity.pods.Replace([]any{web, done, onCordoned, build}, "1"); err != nil {
+		t.Fatal(err)
+	}
+	assertRoom(t, inspector, "a(linux/amd64)=2500m/7Gi/109 b(linux/arm64)=2000m/4Gi/10 f(linux/amd64)=1000m/1Gi/5")
+	// The build takes no node's room but still counts in the cluster's requests.
+	totals := assertCapacity(t, inspector, 47000, 4500, 3, 3)
+	if totals.GetMemoryBytesRequested() != 4<<30 {
+		t.Fatalf("memory requested = %d, want 4Gi with the build's 2Gi", totals.GetMemoryBytesRequested())
+	}
+
+	moved := web.DeepCopy()
+	moved.Spec.NodeName = "b"
+	if err := inspector.capacity.pods.Update(moved); err != nil {
+		t.Fatal(err)
+	}
+	assertRoom(t, inspector, "a(linux/amd64)=4000m/8Gi/110 b(linux/arm64)=500m/3Gi/9 f(linux/amd64)=1000m/1Gi/5")
+
+	if err := inspector.capacity.pods.Delete(moved); err != nil {
+		t.Fatal(err)
+	}
+	assertRoom(t, inspector, "a(linux/amd64)=4000m/8Gi/110 b(linux/arm64)=2000m/4Gi/10 f(linux/amd64)=1000m/1Gi/5")
+
+	crowded := pod("crowded", corev1.PodPending, "3", "1Gi")
+	crowded.Spec.NodeName = "b"
+	if err := inspector.capacity.pods.Add(crowded); err != nil {
+		t.Fatal(err)
+	}
+	assertRoom(t, inspector, "a(linux/amd64)=4000m/8Gi/110 b(linux/arm64)=0m/3Gi/9 f(linux/amd64)=1000m/1Gi/5")
+	crowded.Status.Phase = corev1.PodFailed
+	if err := inspector.capacity.pods.Update(crowded); err != nil {
+		t.Fatal(err)
+	}
+	assertRoom(t, inspector, "a(linux/amd64)=4000m/8Gi/110 b(linux/arm64)=2000m/4Gi/10 f(linux/amd64)=1000m/1Gi/5")
+}
+
+func assertRoom(t *testing.T, inspector *Inspector, want string) {
+	t.Helper()
+	got, err := inspector.Capacity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooms := make([]string, 0, len(got.GetNodes()))
+	for _, room := range got.GetNodes() {
+		memory := resource.NewQuantity(room.GetMemoryBytesFree(), resource.BinarySI)
+		rooms = append(rooms, fmt.Sprintf("%s(%s)=%dm/%s/%d",
+			room.GetName(), room.GetPlatform(), room.GetCpuMillicoresFree(), memory, room.GetPodsFree()))
+	}
+	if strings.Join(rooms, " ") != want {
+		t.Fatalf("free room = %s, want %s", strings.Join(rooms, " "), want)
 	}
 }
 
@@ -307,7 +413,7 @@ func TestCapacityUsesCompleteSnapshotsAndDoesNotRelistOnHeartbeat(t *testing.T) 
 			}
 			inspector := NewInspector(client, "", "")
 			started := make(chan error, 1)
-			go func() { started <- inspector.StartCapacity(t.Context(), cfg) }()
+			go func() { started <- inspector.StartCapacity(t.Context(), cfg, "") }()
 			<-api.nodeSeen
 			if _, err := inspector.Capacity(t.Context()); !errors.Is(err, errCapacityNotReady) {
 				t.Fatalf("partial snapshot error = %v", err)
@@ -384,7 +490,7 @@ func TestCapacityDoesNotWaitForeverForDeniedInitialSnapshot(t *testing.T) {
 	inspector := NewInspector(nil, "", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := inspector.StartCapacity(ctx, &rest.Config{Host: server.URL}); !apierrors.IsForbidden(err) {
+	if err := inspector.StartCapacity(ctx, &rest.Config{Host: server.URL}, ""); !apierrors.IsForbidden(err) {
 		t.Fatalf("start = %v", err)
 	}
 }

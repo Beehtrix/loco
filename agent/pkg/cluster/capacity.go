@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
@@ -38,22 +39,25 @@ type capacityWatch struct {
 
 // StartCapacity waits for complete snapshots before the agent reports capacity.
 // Watches use their own client because the inspector's short request timeout would
-// otherwise disconnect them repeatedly.
-func (i *Inspector) StartCapacity(ctx context.Context, cfg *rest.Config) error {
+// otherwise disconnect them repeatedly. Pods in buildNamespace count toward the cluster's
+// requests but take no node's free room: a build job ends and frees it, and a deploy that
+// waits for a build starts only once that build has ended.
+func (i *Inspector) StartCapacity(ctx context.Context, cfg *rest.Config, buildNamespace string) error {
 	watchConfig := rest.CopyConfig(cfg)
 	watchConfig.Timeout = 0
 	client, err := kubernetes.NewForConfig(watchConfig)
 	if err != nil {
 		return fmt.Errorf("create capacity client: %w", err)
 	}
-	return i.startCapacity(ctx, client)
+	return i.startCapacity(ctx, client, buildNamespace)
 }
 
-func (i *Inspector) startCapacity(parent context.Context, client kubernetes.Interface) error {
+func (i *Inspector) startCapacity(parent context.Context, client kubernetes.Interface, buildNamespace string) error {
 	ctx, stop := context.WithCancel(parent)
 	ctx, onWatchError := kube.StopOnDeadWatch(ctx)
 	w := &capacityWatch{ctx: ctx, stop: stop, done: make(chan struct{}), ready: make(chan struct{}),
 		nodes: newCapacityStore(), pods: newCapacityStore()}
+	w.pods.buildNamespace = buildNamespace
 	i.capacity = w
 
 	var running sync.WaitGroup
@@ -204,7 +208,33 @@ func (i *Inspector) Capacity(ctx context.Context) (*agentv1.AgentCapacity, error
 		CpuMillicoresTotal: nodes.cpu, MemoryBytesTotal: nodes.memory, PodsTotal: int32(nodes.pods),
 		CpuMillicoresRequested: pods.cpu, MemoryBytesRequested: pods.memory,
 		PodsAssigned: int32(pods.pods), PodsRunning: int32(pods.running), Platforms: platforms,
+		Nodes: freeRoom(i.capacity.nodes, i.capacity.pods),
 	}, nil
+}
+
+// freeRoom lists, for each node of a supported platform that accepts Loco's Pods, its allocatable resources
+// minus the requests of the pods assigned to it.
+func freeRoom(nodes, pods *capacityStore) []*agentv1.NodeRoom {
+	nodes.mu.RLock()
+	defer nodes.mu.RUnlock()
+	pods.mu.RLock()
+	defer pods.mu.RUnlock()
+	room := make([]*agentv1.NodeRoom, 0, len(nodes.records))
+	for name, node := range nodes.records {
+		if !node.acceptsPods || node.platform == "" {
+			continue
+		}
+		used := pods.byNode[name]
+		room = append(room, &agentv1.NodeRoom{
+			Name:              name,
+			Platform:          node.platform,
+			CpuMillicoresFree: max(node.amount.cpu-used.cpu, 0),
+			MemoryBytesFree:   max(node.amount.memory-used.memory, 0),
+			PodsFree:          int32(max(node.amount.pods-used.pods, 0)),
+		})
+	}
+	slices.SortFunc(room, func(a, b *agentv1.NodeRoom) int { return strings.Compare(a.GetName(), b.GetName()) })
+	return room
 }
 
 type capacityAmount struct {
@@ -218,10 +248,13 @@ func (a *capacityAmount) add(b capacityAmount, sign int64) {
 	a.running += sign * b.running
 }
 
+// node is the node an assigned Pod runs on; acceptsPods marks a node Loco's Pods can be scheduled on.
 type capacityRecord struct {
-	uid      types.UID
-	amount   capacityAmount
-	platform string
+	uid         types.UID
+	amount      capacityAmount
+	platform    string
+	node        string
+	acceptsPods bool
 }
 
 // Only the initial streaming snapshot needs metadata for client-go's temporary
@@ -262,18 +295,21 @@ func compactCapacityList(obj runtime.Object) (runtime.Object, error) {
 	return list, nil
 }
 
+// byNode sums the records by the node they are assigned to, leaving out Pods in buildNamespace.
 type capacityStore struct {
-	mu        sync.RWMutex
-	records   map[string]capacityRecord
-	total     capacityAmount
-	platforms map[string]int
-	synced    chan struct{}
-	once      sync.Once
+	buildNamespace string
+	mu             sync.RWMutex
+	records        map[string]capacityRecord
+	total          capacityAmount
+	byNode         map[string]capacityAmount
+	platforms      map[string]int
+	synced         chan struct{}
+	once           sync.Once
 }
 
 func newCapacityStore() *capacityStore {
-	return &capacityStore{records: make(map[string]capacityRecord), platforms: make(map[string]int),
-		synced: make(chan struct{})}
+	return &capacityStore{records: make(map[string]capacityRecord), byNode: make(map[string]capacityAmount),
+		platforms: make(map[string]int), synced: make(chan struct{})}
 }
 
 func (*capacityStore) Transformer() cache.TransformFunc {
@@ -296,6 +332,7 @@ func capacityContribution(obj any) (*capacityObject, error) {
 				UseStatusResources: true, InPlacePodLevelResourcesVerticalScalingEnabled: true,
 			})
 			record.amount = capacityAmount{cpu: requests.Cpu().MilliValue(), memory: requests.Memory().Value(), pods: 1}
+			record.node = obj.Spec.NodeName
 			if obj.Status.Phase == corev1.PodRunning {
 				record.amount.running = 1
 			}
@@ -304,6 +341,7 @@ func capacityContribution(obj any) (*capacityObject, error) {
 		metadata = metav1.ObjectMeta{Name: obj.Name, UID: obj.UID, ResourceVersion: obj.ResourceVersion}
 		record.amount = capacityAmount{cpu: obj.Status.Allocatable.Cpu().MilliValue(),
 			memory: obj.Status.Allocatable.Memory().Value(), pods: obj.Status.Allocatable.Pods().Value()}
+		record.acceptsPods = acceptsPods(obj)
 		platform, err := workloadplatform.Parse(
 			obj.Status.NodeInfo.OperatingSystem + "/" + obj.Status.NodeInfo.Architecture,
 		)
@@ -317,6 +355,25 @@ func capacityContribution(obj any) (*capacityObject, error) {
 	return &capacityObject{ObjectMeta: metadata, record: record}, nil
 }
 
+// acceptsPods reports whether the scheduler can place a Loco Pod on the node: it is Ready, not
+// cordoned, and has no NoSchedule or NoExecute taint, as Loco's Pods carry no tolerations.
+func acceptsPods(node *corev1.Node) bool {
+	if node.Spec.Unschedulable {
+		return false
+	}
+	for _, taint := range node.Spec.Taints {
+		if taint.Effect == corev1.TaintEffectNoSchedule || taint.Effect == corev1.TaintEffectNoExecute {
+			return false
+		}
+	}
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
 func (s *capacityStore) Add(obj any) error { return s.Update(obj) }
 
 func (s *capacityStore) Update(obj any) error {
@@ -324,18 +381,26 @@ func (s *capacityStore) Update(obj any) error {
 	if err != nil {
 		return err
 	}
-	entry := value
-	key, err := cache.MetaNamespaceKeyFunc(entry)
+	key, err := cache.MetaNamespaceKeyFunc(value)
 	if err != nil {
 		return err
+	}
+	record := value.record
+	if value.Namespace == s.buildNamespace {
+		record.node = ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.remove(key)
-	s.records[key] = entry.record
-	s.total.add(entry.record.amount, 1)
-	if entry.record.platform != "" {
-		s.platforms[entry.record.platform]++
+	s.records[key] = record
+	s.total.add(record.amount, 1)
+	if record.node != "" {
+		assigned := s.byNode[record.node]
+		assigned.add(record.amount, 1)
+		s.byNode[record.node] = assigned
+	}
+	if record.platform != "" {
+		s.platforms[record.platform]++
 	}
 	return nil
 }
@@ -364,6 +429,15 @@ func (s *capacityStore) remove(key string) {
 	}
 	delete(s.records, key)
 	s.total.add(old.amount, -1)
+	if old.node != "" {
+		assigned := s.byNode[old.node]
+		assigned.add(old.amount, -1)
+		if assigned.pods == 0 {
+			delete(s.byNode, old.node)
+		} else {
+			s.byNode[old.node] = assigned
+		}
+	}
 	if old.platform != "" {
 		s.platforms[old.platform]--
 		if s.platforms[old.platform] == 0 {
@@ -374,6 +448,7 @@ func (s *capacityStore) remove(key string) {
 
 func (s *capacityStore) Replace(objects []any, _ string) error {
 	replacement := newCapacityStore()
+	replacement.buildNamespace = s.buildNamespace
 	for _, obj := range objects {
 		if err := replacement.Add(obj); err != nil {
 			return err
@@ -381,6 +456,7 @@ func (s *capacityStore) Replace(objects []any, _ string) error {
 	}
 	s.mu.Lock()
 	s.records, s.total, s.platforms = replacement.records, replacement.total, replacement.platforms
+	s.byNode = replacement.byNode
 	s.mu.Unlock()
 	s.once.Do(func() { close(s.synced) })
 	return nil
