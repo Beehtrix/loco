@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -27,14 +28,18 @@ import (
 const auditStreamPollSpan = "audit.stream.poll"
 
 type AuditServer struct {
-	db      genDb.DBTX
+	db      *pgxpool.Pool
 	queries genDb.Querier
-	authz   *authz.Authorizer
-	poll    time.Duration
+	// searchTimeout is the statement timeout of a filtered audit read.
+	searchTimeout time.Duration
+	authz         *authz.Authorizer
+	poll          time.Duration
 }
 
-func NewAuditServer(db genDb.DBTX, queries genDb.Querier) *AuditServer {
-	return &AuditServer{db: db, queries: queries, poll: streamPollInterval, authz: authz.New(queries)}
+func NewAuditServer(db *pgxpool.Pool, queries genDb.Querier, searchTimeout time.Duration) *AuditServer {
+	return &AuditServer{
+		db: db, queries: queries, searchTimeout: searchTimeout, poll: streamPollInterval, authz: authz.New(queries),
+	}
 }
 
 func (s *AuditServer) ListAudit(
@@ -67,13 +72,13 @@ func (s *AuditServer) ListAudit(
 	total, err := totalCount(ctx, req.GetIncludeTotalCount(), func(ctx context.Context, limit int32) (int64, error) {
 		counted := query
 		counted.Limit = limit
-		return audit.Count(ctx, s.db, counted)
+		return audit.Count(ctx, s.db, s.searchTimeout, counted)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("count audit records: %w", err)
 	}
 	query.BeforeSeq, query.Limit = int64(before), pageSize+1
-	rows, err := audit.List(ctx, s.db, query)
+	rows, err := audit.List(ctx, s.db, s.searchTimeout, query)
 	if err != nil {
 		return nil, fmt.Errorf("list audit records: %w", err)
 	}
@@ -136,7 +141,7 @@ func (s *AuditServer) StreamAudit(
 	for {
 		pollCtx, span := tracing.StartLinked(ctx, auditStreamPollSpan)
 		query.Stream, query.AfterPosition, query.Limit = true, new(int64(position)), streamBatch
-		rows, readErr := audit.List(pollCtx, s.db, query)
+		rows, readErr := audit.List(pollCtx, s.db, s.searchTimeout, query)
 		tracing.EndLive(ctx, span, readErr)
 		if readErr != nil {
 			if ctx.Err() != nil {
