@@ -255,6 +255,21 @@ with session(out) as browser:
     save()
     expect(page.get_by_text("Rolling out in us-ca-1.", exact=False)).to_be_visible()
 
+    # A full region the resource runs in stays toggleable so it can be removed.
+    sql(
+        state,
+        f"UPDATE cluster_heartbeats SET capacity_nodes='[]' WHERE cluster_id='{east_cluster}';",
+    )
+    page.reload()
+    expect(east).to_contain_text("Full")
+    expect(east).to_be_enabled()
+    sql(
+        state,
+        f"UPDATE cluster_heartbeats SET capacity_nodes='{evidence.ROOMY_NODES}' WHERE cluster_id='{east_cluster}';",
+    )
+    page.reload()
+    expect(east).not_to_contain_text("Full")
+
     concurrent_edit.append(True)
     west.click()
     expect(west).to_have_attribute("aria-pressed", "false")
@@ -274,6 +289,23 @@ with session(out) as browser:
         )
         == "0"
     )
+
+    sql(
+        state,
+        "UPDATE cluster_heartbeats SET capacity_nodes='[]' WHERE cluster_id IN "
+        f"('{east_cluster}', '{west_cluster}');",
+    )
+    page.reload()
+    expect(west).to_contain_text("Full")
+    expect(west).to_be_disabled()
+    sql(
+        state,
+        f"UPDATE cluster_heartbeats SET capacity_nodes='{evidence.ROOMY_NODES}' WHERE cluster_id IN "
+        f"('{east_cluster}', '{west_cluster}');",
+    )
+    page.reload()
+    expect(west).to_be_enabled()
+    expect(west).not_to_contain_text("Full")
 
     west.click()
     page.get_by_role("textbox", name="Tag or digest", exact=True).fill("next")
