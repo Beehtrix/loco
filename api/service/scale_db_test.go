@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/google/uuid"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/limits"
@@ -218,8 +219,8 @@ func TestScaleResourceScalesOnlyTheRequestedEnvironment(t *testing.T) {
 					untouched.ID, untouched.Replicas, other.ID, other.Replicas)
 			}
 			var recorded string
-			latest := `SELECT data->>$2 FROM events WHERE type = $1 ORDER BY seq DESC LIMIT 1`
-			row := f.pool.QueryRow(context.Background(), latest, events.ResourceScaled, events.FieldEnvironmentID)
+			latest := `SELECT data->>$2 FROM audit_log WHERE action = $1 ORDER BY seq DESC LIMIT 1`
+			row := f.pool.QueryRow(context.Background(), latest, audit.ResourceScaled, events.FieldEnvironmentID)
 			if err := row.Scan(&recorded); err != nil {
 				t.Fatalf("read the scaled event: %v", err)
 			}

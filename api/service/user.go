@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/auth"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
@@ -133,6 +134,9 @@ func (s *UserServer) WhoAmI(
 	return &userv1.WhoAmIResponse{User: user, ClaimedOrgs: claimedOrgsProto(login.ClaimedOrgs)}, nil
 }
 
+// fieldAvatarURL names an avatar change in user.updated.
+const fieldAvatarURL = "avatarUrl"
+
 // UpdateUser updates user information
 func (s *UserServer) UpdateUser(
 	ctx context.Context,
@@ -156,13 +160,24 @@ func (s *UserServer) UpdateUser(
 		params.AvatarUrl = new(req.GetAvatarUrl())
 	}
 	err = withTx(ctx, s.db, func(qtx *genDb.Queries) error {
+		before, getErr := qtx.LockUserForUpdate(ctx, userID)
+		if getErr != nil {
+			return fmt.Errorf("get user profile: %w", getErr)
+		}
 		if _, updateErr := qtx.UpdateUserProfile(ctx, params); updateErr != nil {
 			return fmt.Errorf("update user profile: %w", updateErr)
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.UserUpdated,
-			SubjectType: events.SubjectUser,
-			SubjectID:   new(userID),
+		changes := map[string]audit.Change{}
+		if params.Name != nil {
+			changes[events.FieldName] = audit.Change{Before: derefString(before.Name), After: *params.Name}
+		}
+		if params.AvatarUrl != nil {
+			changes[fieldAvatarURL] = audit.Change{Before: derefString(before.AvatarUrl), After: *params.AvatarUrl}
+		}
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:    audit.UserUpdated,
+			Target:  audit.Target{Type: events.SubjectUser, ID: new(userID), Name: before.Email},
+			Changes: changes,
 		})
 	})
 	if err != nil {
@@ -271,15 +286,22 @@ func (s *UserServer) DeleteUser(
 		case !errors.Is(identityErr, pgx.ErrNoRows):
 			return fmt.Errorf("get user identity: %w", identityErr)
 		}
+		deleted, lookupErr := qtx.GetAuditUser(lockedCtx, userID)
+		if lookupErr != nil {
+			return fmt.Errorf("get deleted user: %w", lookupErr)
+		}
+		// Recorded first, so a user deleting their own account is still named as the principal.
+		if recordErr := audit.Record(lockedCtx, qtx, audit.Action{
+			Name:   audit.UserDeleted,
+			Target: audit.Target{Type: events.SubjectUser, ID: new(userID), Name: deleted.Email},
+			Data:   data,
+		}); recordErr != nil {
+			return recordErr
+		}
 		if deleteErr := qtx.DeleteUser(lockedCtx, userID); deleteErr != nil {
 			return fmt.Errorf("delete user: %w", deleteErr)
 		}
-		return events.Record(lockedCtx, qtx, events.Event{
-			Type:        events.UserDeleted,
-			SubjectType: events.SubjectUser,
-			SubjectID:   new(userID),
-			Data:        data,
-		})
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -321,9 +343,9 @@ func (s *UserServer) SetUserStatus(
 		return nil, connect.NewError(connect.CodePermissionDenied, "you cannot change your own account status")
 	}
 
-	status, eventType := genDb.UserStatusActive, events.UserReinstated
+	status, eventType := genDb.UserStatusActive, audit.UserReinstated
 	if req.GetStatus() == userv1.UserStatus_USER_STATUS_SUSPENDED {
-		status, eventType = genDb.UserStatusSuspended, events.UserSuspended
+		status, eventType = genDb.UserStatusSuspended, audit.UserSuspended
 	}
 	err := withTx(ctx, s.db, func(qtx *genDb.Queries) error {
 		lockedCtx, lockErr := lockUserMutation(ctx, qtx, userID)
@@ -343,10 +365,13 @@ func (s *UserServer) SetUserStatus(
 		if setErr != nil {
 			return fmt.Errorf("set user status: %w", setErr)
 		}
-		return events.Record(lockedCtx, qtx, events.Event{
-			Type:        eventType,
-			SubjectType: events.SubjectUser,
-			SubjectID:   new(userID),
+		target, targetErr := audit.UserTarget(lockedCtx, qtx, userID)
+		if targetErr != nil {
+			return targetErr
+		}
+		return audit.Record(lockedCtx, qtx, audit.Action{
+			Name:   eventType,
+			Target: target,
 		})
 	})
 	if err != nil {

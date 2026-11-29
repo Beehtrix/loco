@@ -8,6 +8,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/pkg/tracingtest"
@@ -60,7 +61,7 @@ func TestDeliveriesLinkTheEventAndPropagateOnlyToInstallWebhooks(t *testing.T) {
 	request := tracingtest.StartParent(t)
 	workspaceID := f.workspaceID
 	if err := events.Record(request, f.queries, events.Event{
-		ActorType: events.ActorSystem, Type: events.ResourceUpdated, WorkspaceID: &workspaceID,
+		ActorType: events.ActorSystem, Type: audit.ResourceUpdated, WorkspaceID: &workspaceID,
 	}); err != nil {
 		t.Fatalf("record: %v", err)
 	}

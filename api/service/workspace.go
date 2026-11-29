@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
 	"github.com/team-loco/loco/api/events"
@@ -135,12 +136,11 @@ func createWorkspaceInTx(
 		return uuid.Nil, fmt.Errorf("create production environment of workspace %s: %w", wsID, err)
 	}
 
-	if err := events.Record(ctx, qtx, events.Event{
-		Type:        events.WorkspaceCreated,
+	if err := audit.Record(ctx, qtx, audit.Action{
+		Name:        audit.WorkspaceCreated,
 		OrgID:       new(params.OrgID),
 		WorkspaceID: new(wsID),
-		SubjectType: events.SubjectWorkspace,
-		SubjectID:   new(wsID),
+		Target:      audit.Target{Type: events.SubjectWorkspace, ID: new(wsID)},
 		Data:        map[string]any{events.FieldName: params.Name},
 	}); err != nil {
 		return uuid.Nil, err
@@ -401,17 +401,16 @@ func (s *WorkspaceServer) UpdateWorkspace(
 		if lockErr != nil {
 			return fmt.Errorf("lock workspace: %w", lockErr)
 		}
-		event := events.Event{
-			Type:        events.WorkspaceUpdated,
+		action := audit.Action{
+			Name:        audit.WorkspaceUpdated,
 			WorkspaceID: new(wsID),
-			SubjectType: events.SubjectWorkspace,
-			SubjectID:   new(wsID),
+			Target:      audit.Target{Type: events.SubjectWorkspace, ID: new(wsID), Name: row.Name},
 			Data:        map[string]any{events.FieldName: row.Name},
 		}
 		// old and new hold only the fields the request sets.
 		previous, changed := map[string]any{}, map[string]any{}
 		if rename {
-			event.Data[events.FieldName] = req.GetName()
+			action.Data[events.FieldName] = req.GetName()
 			previous[events.FieldName], changed[events.FieldName] = row.Name, req.GetName()
 		}
 		if params.Description != nil {
@@ -430,16 +429,14 @@ func (s *WorkspaceServer) UpdateWorkspace(
 			addRetentionData(previous, before)
 			addRetentionData(changed, after)
 		}
-		if len(changed) > 0 {
-			event.Data[events.FieldOld], event.Data[events.FieldNew] = previous, changed
-		}
+		action.Changes = audit.Diff(previous, changed)
 		params.LogRetentionDays = after.LogDays
 		params.TraceRetentionDays = after.TraceDays
 		params.MetricRetentionDays = after.MetricDays
 		if updateErr := qtx.UpdateWorkspace(ctx, params); updateErr != nil {
 			return fmt.Errorf("update workspace: %w", updateErr)
 		}
-		return events.Record(ctx, qtx, event)
+		return audit.Record(ctx, qtx, action)
 	})
 	if err != nil {
 		return nil, err
@@ -486,27 +483,23 @@ func (s *WorkspaceServer) DeleteWorkspace(
 			if deleteErr := qtx.DeleteResource(ctx, resource.ID); deleteErr != nil {
 				return fmt.Errorf("delete workspace resource: %w", deleteErr)
 			}
-			event := events.Event{
-				Type:        events.ResourceDeleted,
+			if eventErr := recordResourceDeleted(ctx, qtx, audit.Action{
 				OrgID:       new(deletedOrgID),
 				WorkspaceID: new(wsID),
-				SubjectType: events.SubjectResource,
-				SubjectID:   new(resource.ID),
+				Target:      audit.Target{Type: events.SubjectResource, ID: new(resource.ID), Name: resource.Name},
 				Data:        map[string]any{events.FieldName: resource.Name},
-			}
-			if eventErr := events.Record(ctx, qtx, event); eventErr != nil {
+			}); eventErr != nil {
 				return eventErr
 			}
 		}
 		if removeErr := qtx.RemoveWorkspace(ctx, wsID); removeErr != nil {
 			return fmt.Errorf("delete workspace: %w", removeErr)
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.WorkspaceDeleted,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:        audit.WorkspaceDeleted,
 			OrgID:       new(deletedOrgID),
 			WorkspaceID: new(wsID),
-			SubjectType: events.SubjectWorkspace,
-			SubjectID:   new(wsID),
+			Target:      audit.Target{Type: events.SubjectWorkspace, ID: new(wsID), Name: deleted.Name},
 			Data:        map[string]any{events.FieldName: deleted.Name},
 		})
 	})
@@ -588,11 +581,14 @@ func (s *WorkspaceServer) CreateMember(
 		if applyErr != nil {
 			return applyErr
 		}
-		return events.Record(lockedCtx, qtx, events.Event{
-			Type:        events.MemberAdded,
+		target, targetErr := audit.UserTarget(lockedCtx, qtx, userID)
+		if targetErr != nil {
+			return targetErr
+		}
+		return audit.Record(lockedCtx, qtx, audit.Action{
+			Name:        audit.MemberAdded,
 			WorkspaceID: new(wsID),
-			SubjectType: events.SubjectUser,
-			SubjectID:   new(userID),
+			Target:      target,
 			Data:        map[string]any{events.FieldScopes: grantedScopes},
 		})
 	})
@@ -632,6 +628,18 @@ func (s *WorkspaceServer) DeleteMember(
 		if accessErr := authorize(lockedCtx, authz.New(qtx), actions.RemoveWorkspaceMember, wsID); accessErr != nil {
 			return accessErr
 		}
+		target, targetErr := audit.UserTarget(lockedCtx, qtx, userID)
+		if targetErr != nil {
+			return targetErr
+		}
+		// Recorded first, so a member removing itself is marked by the roles it held when it acted.
+		if recordErr := audit.Record(lockedCtx, qtx, audit.Action{
+			Name:        audit.MemberRemoved,
+			WorkspaceID: new(wsID),
+			Target:      target,
+		}); recordErr != nil {
+			return recordErr
+		}
 		if removeErr := qtx.RemoveAllScopesForUserOnEntity(lockedCtx, genDb.RemoveAllScopesForUserOnEntityParams{
 			UserID:     userID,
 			EntityType: genDb.EntityTypeWorkspace,
@@ -643,12 +651,7 @@ func (s *WorkspaceServer) DeleteMember(
 		if removeErr := qtx.RemoveResourceScopesForUserInWorkspace(lockedCtx, resourceScopes); removeErr != nil {
 			return fmt.Errorf("remove resource scopes: %w", removeErr)
 		}
-		return events.Record(lockedCtx, qtx, events.Event{
-			Type:        events.MemberRemoved,
-			WorkspaceID: new(wsID),
-			SubjectType: events.SubjectUser,
-			SubjectID:   new(userID),
-		})
+		return nil
 	})
 	if err != nil {
 		return nil, err

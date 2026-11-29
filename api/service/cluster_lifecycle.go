@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/team-loco/loco/api/events"
+	"github.com/team-loco/loco/api/audit"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/internal/rpcerr"
 )
@@ -25,10 +25,10 @@ const (
 )
 
 var clusterEvents = map[clusterOperation]string{
-	clusterPause:   events.ClusterPaused,
-	clusterResume:  events.ClusterResumed,
-	clusterRemove:  events.ClusterRemoved,
-	clusterRestore: events.ClusterRestored,
+	clusterPause:   audit.ClusterPaused,
+	clusterResume:  audit.ClusterResumed,
+	clusterRemove:  audit.ClusterRemoved,
+	clusterRestore: audit.ClusterRestored,
 }
 
 var (

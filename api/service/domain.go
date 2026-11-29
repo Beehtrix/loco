@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
 	"github.com/team-loco/loco/api/events"
@@ -167,12 +168,11 @@ func (s *DomainServer) CreateResourceDomain(
 		if bumpErr := bumpEnvironmentRevision(ctx, qtx, environmentID); bumpErr != nil {
 			return bumpErr
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.DomainCreated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.DomainCreated,
 			EnvironmentID: new(environmentID),
 			ResourceID:    new(resourceID),
-			SubjectType:   events.SubjectDomain,
-			SubjectID:     new(resourceDomain),
+			Target:        audit.Target{Type: events.SubjectDomain, ID: new(resourceDomain)},
 			Data: domainEventData(fullDomain, genDb.DomainSourceApp, !hasPrimary,
 				map[string]any{events.FieldResourceID: resourceID.String()}),
 		})
@@ -211,6 +211,13 @@ func (s *DomainServer) UpdateResourceDomain(
 	err = withTx(ctx, s.db, func(qtx *genDb.Queries) error {
 		if lockErr := lockResourceDomains(ctx, qtx, domainRow.ResourceID, domainRow.EnvironmentID); lockErr != nil {
 			return lockErr
+		}
+		before, lockErr := qtx.LockResourceDomain(ctx, domainID)
+		if errors.Is(lockErr, pgx.ErrNoRows) {
+			return ErrDomainNotFound
+		}
+		if lockErr != nil {
+			return fmt.Errorf("lock resource domain: %w", lockErr)
 		}
 		var subdomainLabel *string
 		var appDomain *string
@@ -256,13 +263,15 @@ func (s *DomainServer) UpdateResourceDomain(
 				return bumpErr
 			}
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.DomainUpdated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.DomainUpdated,
 			EnvironmentID: new(domainRow.EnvironmentID),
 			ResourceID:    new(domainRow.ResourceID),
-			SubjectType:   events.SubjectDomain,
-			SubjectID:     new(domainID),
-			Data:          domainEventData(req.GetDomain(), domainRow.DomainSource, domainRow.IsPrimary, nil),
+			Target:        audit.Target{Type: events.SubjectDomain, ID: new(domainID), Name: before.Domain},
+			Changes: map[string]audit.Change{
+				events.FieldDomain: {Before: before.Domain, After: req.GetDomain()},
+			},
+			Data: domainEventData(req.GetDomain(), domainRow.DomainSource, domainRow.IsPrimary, nil),
 		})
 	})
 	if err != nil {
@@ -289,12 +298,15 @@ func (s *DomainServer) SetPrimaryResourceDomain(
 	domainID := uuid.MustParse(req.GetDomainId())
 
 	err = withTx(ctx, s.db, func(qtx *genDb.Queries) error {
-		domainRow, getErr := qtx.GetResourceDomainByID(ctx, domainID)
-		if errors.Is(getErr, pgx.ErrNoRows) || (getErr == nil && domainRow.ResourceID != resourceID) {
+		domainRow, getErr := qtx.LockResourceDomain(ctx, domainID)
+		if errors.Is(getErr, pgx.ErrNoRows) {
 			return ErrDomainNotFound
 		}
 		if getErr != nil {
-			return fmt.Errorf("get domain: %w", getErr)
+			return fmt.Errorf("lock domain: %w", getErr)
+		}
+		if domainRow.ResourceID != resourceID {
+			return ErrDomainNotFound
 		}
 		if lockErr := lockResourceDomains(ctx, qtx, resourceID, domainRow.EnvironmentID); lockErr != nil {
 			return lockErr
@@ -323,12 +335,12 @@ func (s *DomainServer) SetPrimaryResourceDomain(
 		if bumpErr := bumpEnvironmentRevision(ctx, qtx, domainRow.EnvironmentID); bumpErr != nil {
 			return bumpErr
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.DomainUpdated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.DomainUpdated,
 			EnvironmentID: new(domainRow.EnvironmentID),
 			ResourceID:    new(resourceID),
-			SubjectType:   events.SubjectDomain,
-			SubjectID:     new(domainID),
+			Target:        audit.Target{Type: events.SubjectDomain, ID: new(domainID), Name: domainRow.Domain},
+			Changes:       map[string]audit.Change{events.FieldPrimary: {Before: domainRow.IsPrimary, After: true}},
 			Data:          map[string]any{events.FieldPrimary: true},
 		})
 	})
@@ -398,12 +410,11 @@ func (s *DomainServer) DeleteResourceDomain(
 		if bumpErr := bumpEnvironmentRevision(ctx, qtx, current.EnvironmentID); bumpErr != nil {
 			return bumpErr
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.DomainDeleted,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.DomainDeleted,
 			EnvironmentID: new(current.EnvironmentID),
 			ResourceID:    new(current.ResourceID),
-			SubjectType:   events.SubjectDomain,
-			SubjectID:     new(domainID),
+			Target:        audit.Target{Type: events.SubjectDomain, ID: new(domainID), Name: current.Domain},
 			Data:          domainEventData(current.Domain, current.DomainSource, current.IsPrimary, nil),
 		})
 	})

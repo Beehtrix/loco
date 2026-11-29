@@ -125,6 +125,11 @@ type Querier interface {
 	FinishBuild(ctx context.Context, arg FinishBuildParams) (FinishBuildRow, error)
 	FinishWebhookDelivery(ctx context.Context, arg FinishWebhookDeliveryParams) (int64, error)
 	GetAPIToken(ctx context.Context, tokenHash string) (GetAPITokenRow, error)
+	GetAPITokenIDByNameAndEntity(ctx context.Context, arg GetAPITokenIDByNameAndEntityParams) (uuid.UUID, error)
+	// The current name of an action's target, or '' when it has none or no longer exists.
+	GetAuditTargetName(ctx context.Context, arg GetAuditTargetNameParams) (string, error)
+	GetAuditTokenName(ctx context.Context, id uuid.UUID) (string, error)
+	GetAuditUser(ctx context.Context, id uuid.UUID) (GetAuditUserRow, error)
 	GetAuthState(ctx context.Context, key string) ([]byte, error)
 	GetBuildByID(ctx context.Context, id uuid.UUID) (Build, error)
 	GetBuildCluster(ctx context.Context, arg GetBuildClusterParams) (uuid.UUID, error)
@@ -179,6 +184,7 @@ type Querier interface {
 	GetUserWithActivity(ctx context.Context, id uuid.UUID) (GetUserWithActivityRow, error)
 	// what users have scope z on entity y?
 	GetUsersWithScopeOnEntity(ctx context.Context, arg GetUsersWithScopeOnEntityParams) ([]uuid.UUID, error)
+	// The delivery's event, or its audit record with the principal as actor, the target as subject and its changes.
 	GetWebhookDeliveryPayload(ctx context.Context, id uuid.UUID) (GetWebhookDeliveryPayloadRow, error)
 	GetWorkspaceByIDQuery(ctx context.Context, id uuid.UUID) (GetWorkspaceByIDQueryRow, error)
 	GetWorkspaceDefaultEnvironment(ctx context.Context, workspaceID uuid.UUID) (Environment, error)
@@ -186,6 +192,7 @@ type Querier interface {
 	GetWorkspaceWebhook(ctx context.Context, arg GetWorkspaceWebhookParams) (Webhook, error)
 	HasInaccessibleAccountDeletionTokens(ctx context.Context, arg HasInaccessibleAccountDeletionTokensParams) (bool, error)
 	HasScopeInOrg(ctx context.Context, arg HasScopeInOrgParams) (*bool, error)
+	InsertAuditRecord(ctx context.Context, arg InsertAuditRecordParams) (uuid.UUID, error)
 	InsertDeploymentActivity(ctx context.Context, arg InsertDeploymentActivityParams) error
 	InsertEnvironmentKey(ctx context.Context, arg InsertEnvironmentKeyParams) (EnvironmentKey, error)
 	InsertEvent(ctx context.Context, arg InsertEventParams) (int64, error)
@@ -206,6 +213,7 @@ type Querier interface {
 	ListBuildingDeployments(ctx context.Context, buildID string) ([]Deployment, error)
 	ListBuildsForResource(ctx context.Context, arg ListBuildsForResourceParams) ([]Build, error)
 	ListClusterAttention(ctx context.Context, arg ListClusterAttentionParams) ([]ListClusterAttentionRow, error)
+	ListClusterAuditRecords(ctx context.Context, arg ListClusterAuditRecordsParams) ([]AuditLog, error)
 	ListClusterDomains(ctx context.Context, ids []uuid.UUID) ([]ListClusterDomainsRow, error)
 	// Each related subject contributes at most one page through its own index, so a quiet cluster never
 	// scans the installation's globally ordered event history. UNION removes events linked in several ways.
@@ -293,6 +301,7 @@ type Querier interface {
 	LockClusterSyncGeneration(ctx context.Context, id uuid.UUID) (int64, error)
 	LockDeployment(ctx context.Context, id uuid.UUID) error
 	LockEnvironment(ctx context.Context, id uuid.UUID) (int64, error)
+	LockEnvironmentForUpdate(ctx context.Context, id uuid.UUID) (Environment, error)
 	LockEnvironmentKey(ctx context.Context, environmentID uuid.UUID) (EnvironmentKey, error)
 	LockEventStreamCounter(ctx context.Context) (int64, error)
 	LockInstallWebhooks(ctx context.Context, lockKey int64) error
@@ -300,10 +309,12 @@ type Querier interface {
 	LockOrgForDeletion(ctx context.Context, id uuid.UUID) error
 	LockOrgForMembership(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	LockOrgForSuspension(ctx context.Context, id uuid.UUID) (Organization, error)
+	LockOrgForUpdate(ctx context.Context, id uuid.UUID) (Organization, error)
 	LockOrgResources(ctx context.Context, orgID uuid.UUID) error
 	LockOrgWorkspacesForDeletion(ctx context.Context, orgID uuid.UUID) error
 	LockPlacementResource(ctx context.Context, arg LockPlacementResourceParams) (uuid.UUID, error)
 	LockResourceDigests(ctx context.Context, arg LockResourceDigestsParams) error
+	LockResourceDomain(ctx context.Context, id uuid.UUID) (ResourceDomain, error)
 	LockResourceEnvironments(ctx context.Context, id uuid.UUID) error
 	LockResourceOrganization(ctx context.Context, id uuid.UUID) (*string, error)
 	LockResources(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
@@ -314,6 +325,7 @@ type Querier interface {
 	LockTokenOwner(ctx context.Context, entityID uuid.UUID) error
 	LockUserAdminOrganizations(ctx context.Context, userID uuid.UUID) ([]LockUserAdminOrganizationsRow, error)
 	LockUserForMembership(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	LockUserForUpdate(ctx context.Context, id uuid.UUID) (User, error)
 	// The user's organization, workspace and resource scopes in the organization, locked until the
 	// transaction ends so a concurrent removal waits for it.
 	LockUserRolesInOrganization(ctx context.Context, arg LockUserRolesInOrganizationParams) ([]Scope, error)
@@ -323,6 +335,7 @@ type Querier interface {
 	LockWorkspaceForCreate(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	LockWorkspaceForDeletion(ctx context.Context, id uuid.UUID) (LockWorkspaceForDeletionRow, error)
 	LockWorkspaceOrganization(ctx context.Context, id uuid.UUID) error
+	LockWorkspaceWebhook(ctx context.Context, arg LockWorkspaceWebhookParams) (Webhook, error)
 	MarkBuildImageDeleted(ctx context.Context, id uuid.UUID) (int64, error)
 	MarkBuildRunning(ctx context.Context, arg MarkBuildRunningParams) (int64, error)
 	MarkBuildSourceDeleted(ctx context.Context, id uuid.UUID) error
@@ -359,6 +372,7 @@ type Querier interface {
 	// Deletes the resource's deployments in the environment past the newest keep, except unfinished
 	// ones and those a region still runs or reports.
 	PruneDeploymentHistory(ctx context.Context, arg PruneDeploymentHistoryParams) (int64, error)
+	// Numbers the unpublished events and audit records together, in seq order.
 	PublishEvents(ctx context.Context, arg PublishEventsParams) (int64, error)
 	// Splits [since, until) into bucket_count equal buckets by creation time, in exact numeric arithmetic.
 	QueryDeploymentBuckets(ctx context.Context, arg QueryDeploymentBucketsParams) ([]QueryDeploymentBucketsRow, error)

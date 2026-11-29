@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 
 	adminv1 "github.com/team-loco/loco/gen/go/loco/admin/v1"
+	auditv1 "github.com/team-loco/loco/gen/go/loco/audit/v1"
 	clusterv1 "github.com/team-loco/loco/gen/go/loco/cluster/v1"
-	eventv1 "github.com/team-loco/loco/gen/go/loco/event/v1"
 	orgv1 "github.com/team-loco/loco/gen/go/loco/org/v1"
 	userv1 "github.com/team-loco/loco/gen/go/loco/user/v1"
 )
@@ -80,19 +80,19 @@ func TestGrantedSystemReaderFindsAnOrganizationItDoesNotBelongTo(t *testing.T) {
 	}
 }
 
-func TestSystemReaderSeesAnInstallationClusterPauseInTheAuditLog(t *testing.T) {
+func TestSystemAdminSeesAnInstallationClusterPauseInTheAuditLog(t *testing.T) {
 	t.Parallel()
-	reader := signInLifecycleUser(t, "system-audit-reader@test.local")
+	admin := signInLifecycleUser(t, "system-audit-admin@test.local")
 	if _, err := p.Admin.SystemRole.GrantSystemRole(t.Context(), &adminv1.GrantSystemRoleRequest{
-		UserId: reader.id, Role: adminv1.SystemRole_SYSTEM_ROLE_READ,
+		UserId: admin.id, Role: adminv1.SystemRole_SYSTEM_ROLE_ADMIN,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		if _, err := p.Admin.SystemRole.RevokeSystemRole(context.Background(), &adminv1.RevokeSystemRoleRequest{
-			UserId: reader.id,
+			UserId: admin.id,
 		}); err != nil {
-			t.Errorf("revoke system read: %v", err)
+			t.Errorf("revoke system admin: %v", err)
 		}
 	})
 	created, err := p.Admin.ClusterAdmin.CreateCluster(t.Context(), &clusterv1.CreateClusterRequest{
@@ -118,19 +118,24 @@ func TestSystemReaderSeesAnInstallationClusterPauseInTheAuditLog(t *testing.T) {
 		}
 	})
 
-	listed, err := reader.session.Event.ListEvents(t.Context(), &eventv1.ListEventsRequest{
+	reader := grantSystemReader(t, "system-audit-reader@test.local")
+	_, err = reader.session.Audit.ListAudit(t.Context(), &auditv1.ListAuditRequest{InstallationOnly: true})
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("ListAudit as a system reader: %v, want permission_denied", err)
+	}
+	listed, err := admin.session.Audit.ListAudit(t.Context(), &auditv1.ListAuditRequest{
 		InstallationOnly: true, Query: "@type:cluster.paused",
 	})
 	if err != nil {
-		t.Fatalf("ListEvents as a system reader: %v", err)
+		t.Fatalf("ListAudit as a system admin: %v", err)
 	}
-	paused := func(event *eventv1.Event) bool { return event.GetSubjectId() == id }
-	i := slices.IndexFunc(listed.GetEvents(), paused)
+	paused := func(record *auditv1.AuditRecord) bool { return record.GetTarget().GetId() == id }
+	i := slices.IndexFunc(listed.GetRecords(), paused)
 	if i < 0 {
-		t.Fatalf("the installation audit log does not list the pause of %s: %v", id, listed.GetEvents())
+		t.Fatalf("the installation audit log does not list the pause of %s: %v", id, listed.GetRecords())
 	}
-	if event := listed.GetEvents()[i]; event.GetOrgId() != "" || event.GetActorId() == reader.id {
-		t.Fatalf("pause event = %v, want an installation event another user performed", event)
+	if record := listed.GetRecords()[i]; record.GetOrgId() != "" || record.GetPrincipal().GetId() == admin.id {
+		t.Fatalf("pause record = %v, want an installation record another user made", record)
 	}
 }
 

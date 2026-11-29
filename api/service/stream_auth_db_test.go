@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/auth"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/events"
@@ -341,7 +342,7 @@ func TestOwnedEventStreamSurvivesIssuerDeletionUntilRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = events.Record(f.owner, f.queries, events.Event{
-		Type: events.WorkspaceCreated, OrgID: new(uuid.MustParse(f.orgID)), WorkspaceID: &workspaceID,
+		Type: audit.WorkspaceCreated, OrgID: new(uuid.MustParse(f.orgID)), WorkspaceID: &workspaceID,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +385,7 @@ func newStreamCredentialFixture(t *testing.T) (*eventFixture, uuid.UUID, uuid.UU
 		t.Fatal(err)
 	}
 	if err = events.Record(f.owner, f.queries, events.Event{
-		Type: events.WorkspaceCreated, OrgID: new(uuid.MustParse(f.orgID)), WorkspaceID: &workspaceID,
+		Type: audit.WorkspaceCreated, OrgID: new(uuid.MustParse(f.orgID)), WorkspaceID: &workspaceID,
 	}); err != nil {
 		t.Fatal(err)
 	}

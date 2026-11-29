@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/authz/actions"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
@@ -84,12 +85,11 @@ func (s *OrgServer) SuspendOrg(
 			"placements", len(placements),
 			"builds", len(builds),
 		)
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.OrgSuspended,
-			OrgID:       new(orgID),
-			SubjectType: events.SubjectOrg,
-			SubjectID:   new(orgID),
-			Data:        map[string]any{events.FieldReason: req.GetReason()},
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:   audit.OrgSuspended,
+			OrgID:  new(orgID),
+			Target: audit.Target{Type: events.SubjectOrg, ID: new(orgID)},
+			Data:   map[string]any{events.FieldReason: req.GetReason()},
 		})
 	})
 	if err != nil {
@@ -139,11 +139,10 @@ func (s *OrgServer) ResumeOrg(
 			return notifyErr
 		}
 		slog.InfoContext(ctx, "organization resumed", "org_id", orgID, "placements", len(placements))
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.OrgResumed,
-			OrgID:       new(orgID),
-			SubjectType: events.SubjectOrg,
-			SubjectID:   new(orgID),
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:   audit.OrgResumed,
+			OrgID:  new(orgID),
+			Target: audit.Target{Type: events.SubjectOrg, ID: new(orgID)},
 		})
 	})
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
 	"github.com/team-loco/loco/api/events"
@@ -196,11 +197,10 @@ func (s *ResourceServer) CreateResource(
 				return domainErr
 			}
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.ResourceCreated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:        audit.ResourceCreated,
 			WorkspaceID: new(workspaceID),
-			SubjectType: events.SubjectResource,
-			SubjectID:   new(resourceID),
+			Target:      audit.Target{Type: events.SubjectResource, ID: new(resourceID)},
 			Data:        map[string]any{events.FieldName: name},
 		})
 	})
@@ -403,10 +403,13 @@ func (s *ResourceServer) UpdateResource(
 				return envErr
 			}
 		}
+		changes := resourceChanges(resource, updateParams)
 		if req.GetRegions() != nil {
-			if updateErr := s.updateRegions(ctx, qtx, resource, req); updateErr != nil {
+			regionChanges, updateErr := s.updateRegions(ctx, qtx, resource, req)
+			if updateErr != nil {
 				return updateErr
 			}
+			maps.Copy(changes, regionChanges)
 		}
 		if policy := req.GetFailurePolicy(); policy != nil {
 			if resource.Type != genDb.ResourceTypeService {
@@ -416,9 +419,16 @@ func (s *ResourceServer) UpdateResource(
 			if policyErr != nil {
 				return policyErr
 			}
+			before, getErr := qtx.GetResourceEnvironment(ctx, genDb.GetResourceEnvironmentParams{
+				ResourceID: resourceID, EnvironmentID: environmentID,
+			})
+			if getErr != nil {
+				return fmt.Errorf("get resource failure policy: %w", getErr)
+			}
 			if _, updateErr := qtx.SetResourceEnvironmentDeployPolicy(ctx, params); updateErr != nil {
 				return fmt.Errorf("set resource failure policy: %w", updateErr)
 			}
+			maps.Copy(changes, failurePolicyChanges(before, params))
 		}
 		if metadataChanged {
 			if metadataErr := updateResourceMetadata(ctx, qtx, resource, updateParams); metadataErr != nil {
@@ -433,12 +443,12 @@ func (s *ResourceServer) UpdateResource(
 		if !metadataChanged && environmentID != uuid.Nil {
 			eventEnvironment = &environmentID
 		}
-		return events.Record(ctx, qtx, events.Event{
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.ResourceUpdated,
 			EnvironmentID: eventEnvironment,
-			Type:          events.ResourceUpdated,
 			ResourceID:    new(resourceID),
-			SubjectType:   events.SubjectResource,
-			SubjectID:     new(resourceID),
+			Target:        audit.Target{Type: events.SubjectResource, ID: new(resourceID), Name: resource.Name},
+			Changes:       changes,
 		})
 	})
 	if err != nil {
@@ -447,6 +457,48 @@ func (s *ResourceServer) UpdateResource(
 
 	return &resourcev1.UpdateResourceResponse{ResourceId: req.GetResourceId()}, nil
 }
+
+// resourceChanges pairs each metadata field the update sets with its value before.
+func resourceChanges(before genDb.Resource, update genDb.UpdateResourceParams) map[string]audit.Change {
+	changes := map[string]audit.Change{}
+	if update.Name != nil {
+		changes[events.FieldName] = audit.Change{Before: before.Name, After: *update.Name}
+	}
+	if update.Slug != nil {
+		changes[fieldSlug] = audit.Change{Before: before.Slug, After: *update.Slug}
+	}
+	if update.Description != nil {
+		changes[events.FieldDescription] = audit.Change{Before: before.Description, After: *update.Description}
+	}
+	return changes
+}
+
+// failurePolicyChanges pairs each failure policy setting with its value before and after.
+func failurePolicyChanges(
+	before genDb.ResourceEnvironment,
+	after genDb.SetResourceEnvironmentDeployPolicyParams,
+) map[string]audit.Change {
+	return audit.Diff(
+		map[string]any{
+			fieldRestartPolicy: before.RestartPolicy, fieldMaxRestarts: before.MaxRestarts,
+			fieldDeployTimeout: before.DeployTimeoutSeconds,
+		},
+		map[string]any{
+			fieldRestartPolicy: after.RestartPolicy, fieldMaxRestarts: after.MaxRestarts,
+			fieldDeployTimeout: after.DeployTimeoutSeconds,
+		},
+	)
+}
+
+// Failure policy fields in resource.updated.
+const (
+	fieldRestartPolicy = "failurePolicy.restartPolicy"
+	fieldMaxRestarts   = "failurePolicy.maxRestarts"
+	fieldDeployTimeout = "failurePolicy.deployTimeoutSeconds"
+)
+
+// fieldSlug names a slug change in resource.updated.
+const fieldSlug = "slug"
 
 // lockResourceUpdate separates shared metadata changes from one environment's runtime settings.
 func lockResourceUpdate(
@@ -572,11 +624,9 @@ func (s *ResourceServer) DeleteResource(
 		if deleteErr := qtx.DeleteResource(ctx, resourceID); deleteErr != nil {
 			return fmt.Errorf("delete resource: %w", deleteErr)
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.ResourceDeleted,
+		return recordResourceDeleted(ctx, qtx, audit.Action{
 			WorkspaceID: new(res.WorkspaceID),
-			SubjectType: events.SubjectResource,
-			SubjectID:   new(resourceID),
+			Target:      audit.Target{Type: events.SubjectResource, ID: new(resourceID), Name: res.Name},
 			Data:        map[string]any{events.FieldName: res.Name},
 		})
 	})
@@ -744,16 +794,17 @@ func (s *ResourceServer) scaleCurrentDeployments(
 	if req.Region != nil {
 		scaled[events.FieldRegion] = req.GetRegion()
 	}
-	scaledEvent := events.Event{
-		Type:          events.ResourceScaled,
+	if err = s.redeployRegions(ctx, qtx, res, environmentID, plans); err != nil {
+		return err
+	}
+	if err = audit.Record(ctx, qtx, audit.Action{
+		Name:          audit.ResourceScaled,
 		EnvironmentID: new(environmentID),
 		WorkspaceID:   new(res.WorkspaceID),
-		SubjectType:   events.SubjectResource,
-		SubjectID:     new(resourceID),
+		Target:        audit.Target{Type: events.SubjectResource, ID: new(resourceID), Name: res.Name},
 		Data:          scaled,
-	}
-	if deployErr := s.redeployRegions(ctx, qtx, res, environmentID, plans, scaledEvent); deployErr != nil {
-		return deployErr
+	}); err != nil {
+		return err
 	}
 	spec, err := converter.DeserializeResourceSpec(config.Spec, res.Type)
 	if err != nil {
@@ -855,7 +906,6 @@ func (s *ResourceServer) redeployRegions(
 	res genDb.Resource,
 	environmentID uuid.UUID,
 	plans []regionRedeploy,
-	ev events.Event,
 ) error {
 	principal, err := principalFrom(ctx)
 	if err != nil {
@@ -891,7 +941,7 @@ func (s *ResourceServer) redeployRegions(
 			return targetErr
 		}
 		source := plan.source[0]
-		if _, deployErr := createDeployment(ctx, qtx, &counts, newDeployment{
+		deploymentID, deployErr := createDeployment(ctx, qtx, &counts, newDeployment{
 			params: genDb.CreateDeploymentParams{
 				ResourceID:         res.ID,
 				EnvironmentID:      environmentID,
@@ -907,11 +957,16 @@ func (s *ResourceServer) redeployRegions(
 			resolved: storedResolution(source.Deployment),
 			targets:  targets,
 			render:   render.payload,
-		}); deployErr != nil {
+		})
+		if deployErr != nil {
 			return deployErr
 		}
+		created := deploymentCreatedEvent(res, environmentID, deploymentID, regions, genDb.DeploymentTriggerScale)
+		if eventErr := events.Record(ctx, qtx, created); eventErr != nil {
+			return eventErr
+		}
 	}
-	return events.Record(ctx, qtx, ev)
+	return nil
 }
 
 func validateScaleRequest(r *resourcev1.ScaleResourceRequest) error {
@@ -1182,4 +1237,22 @@ func resourceKeyConflict(err error, name, slug string) error {
 		return ErrResourceSlugNotUnique.Detail("%s", slug)
 	}
 	return nil
+}
+
+// recordResourceDeleted records the request to delete the resource action targets and the
+// resource.deleted event workspace members follow.
+func recordResourceDeleted(ctx context.Context, qtx *genDb.Queries, action audit.Action) error {
+	action.Name = audit.ResourceDeleted
+	if err := audit.Record(ctx, qtx, action); err != nil {
+		return err
+	}
+	return events.Record(ctx, qtx, events.Event{
+		Type:        events.ResourceDeleted,
+		OrgID:       action.OrgID,
+		WorkspaceID: action.WorkspaceID,
+		ResourceID:  action.Target.ID,
+		SubjectType: events.SubjectResource,
+		SubjectID:   action.Target.ID,
+		Data:        action.Data,
+	})
 }

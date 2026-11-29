@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/google/uuid"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/limits"
@@ -109,8 +110,8 @@ func TestRestartResourcePreservesSpecsAndTargetsOnlyTheRequestedPlacements(t *te
 			}
 			var eventEnvironment string
 			var indexedEnvironment uuid.UUID
-			eventQuery := `SELECT environment_id, data->>$2 FROM events WHERE type = $1`
-			row := f.pool.QueryRow(t.Context(), eventQuery, events.ResourceRestarted, events.FieldEnvironmentID)
+			eventQuery := `SELECT environment_id, data->>$2 FROM audit_log WHERE action = $1`
+			row := f.pool.QueryRow(t.Context(), eventQuery, audit.ResourceRestarted, events.FieldEnvironmentID)
 			if err := row.Scan(&indexedEnvironment, &eventEnvironment); err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +135,10 @@ func TestRestartResourceRejectsInvalidTargetsAndReadScope(t *testing.T) {
 	wantCode(t, restartResource(t, f, uuid.Nil, "", genDb.ScopeWrite), connect.CodeNotFound)
 	wantCode(t, restartResource(t, f, stagingID, "", genDb.ScopeWrite), connect.CodeNotFound)
 	wantCode(t, restartResource(t, f, f.envID, "missing", genDb.ScopeWrite), connect.CodeInvalidArgument)
-	if n := f.count(t, `SELECT count(*) FROM events WHERE subject_id = $1 AND type = 'resource.restarted'`); n != 0 {
+	if n := f.count(
+		t,
+		`SELECT count(*) FROM audit_log WHERE target_id = $1 AND action = 'resource.restarted'`,
+	); n != 0 {
 		t.Fatalf("rejected restarts recorded %d events", n)
 	}
 }

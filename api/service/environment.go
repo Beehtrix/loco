@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
 	"github.com/team-loco/loco/api/events"
@@ -116,12 +117,11 @@ func (s *EnvironmentServer) CreateEnvironment(
 			return fmt.Errorf("insert environment: %w", createErr)
 		}
 		env = created
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.EnvironmentCreated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.EnvironmentCreated,
 			EnvironmentID: new(env.ID),
 			WorkspaceID:   new(workspaceID),
-			SubjectType:   events.SubjectEnvironment,
-			SubjectID:     new(env.ID),
+			Target:        audit.Target{Type: events.SubjectEnvironment, ID: new(env.ID)},
 			Data:          map[string]any{events.FieldName: env.Name},
 		})
 	})
@@ -230,6 +230,10 @@ func (s *EnvironmentServer) UpdateEnvironment(
 	}
 
 	err = withTx(ctx, s.db, func(qtx *genDb.Queries) error {
+		before, getErr := qtx.LockEnvironmentForUpdate(ctx, envID)
+		if getErr != nil {
+			return fmt.Errorf("get environment: %w", getErr)
+		}
 		updated, updateErr := qtx.UpdateEnvironment(ctx, params)
 		if isUniqueViolation(updateErr, pgEnvironmentNameUnique) {
 			return ErrEnvironmentNameNotUnique.Detail("%s", derefString(params.Name))
@@ -237,12 +241,19 @@ func (s *EnvironmentServer) UpdateEnvironment(
 		if updateErr != nil {
 			return fmt.Errorf("update environment: %w", updateErr)
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.EnvironmentUpdated,
+		changes := map[string]audit.Change{}
+		if params.Name != nil {
+			changes[events.FieldName] = audit.Change{Before: before.Name, After: updated.Name}
+		}
+		if params.Description != nil {
+			changes[events.FieldDescription] = audit.Change{Before: before.Description, After: updated.Description}
+		}
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.EnvironmentUpdated,
 			EnvironmentID: new(envID),
 			WorkspaceID:   new(existing.WorkspaceID),
-			SubjectType:   events.SubjectEnvironment,
-			SubjectID:     new(envID),
+			Target:        audit.Target{Type: events.SubjectEnvironment, ID: new(envID), Name: before.Name},
+			Changes:       changes,
 			Data:          map[string]any{events.FieldName: updated.Name},
 		})
 	})
@@ -281,12 +292,11 @@ func (s *EnvironmentServer) DeleteEnvironment(
 		if deleteErr := qtx.DeleteEnvironment(ctx, envID); deleteErr != nil {
 			return fmt.Errorf("delete environment: %w", deleteErr)
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.EnvironmentDeleted,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.EnvironmentDeleted,
 			EnvironmentID: new(envID),
 			WorkspaceID:   new(existing.WorkspaceID),
-			SubjectType:   events.SubjectEnvironment,
-			SubjectID:     new(envID),
+			Target:        audit.Target{Type: events.SubjectEnvironment, ID: new(envID), Name: existing.Name},
 			Data:          map[string]any{events.FieldName: existing.Name},
 		})
 	})

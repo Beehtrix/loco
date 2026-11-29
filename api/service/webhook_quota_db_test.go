@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/db/dbtest"
-	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/limits"
 	webhookv1 "github.com/team-loco/loco/gen/go/loco/webhook/v1"
@@ -42,7 +42,7 @@ func testWebhookQuota(t *testing.T, isolation pgx.TxIsoLevel) {
 	request := &webhookv1.CreateWebhookRequest{
 		WorkspaceId: f.workspaceID,
 		Url:         receiverURL,
-		EventTypes:  []string{events.ResourceScaled},
+		EventTypes:  []string{audit.ResourceScaled},
 	}
 	for range defaultWebhookLimit - 1 {
 		if _, createErr := server.CreateWebhook(f.owner, request); createErr != nil {
@@ -71,7 +71,7 @@ func testWebhookQuota(t *testing.T, isolation pgx.TxIsoLevel) {
 		&webhookv1.CreateWebhookRequest{
 			WorkspaceId: f.otherID,
 			Url:         receiverURL,
-			EventTypes:  []string{events.ResourceScaled},
+			EventTypes:  []string{audit.ResourceScaled},
 		},
 	); otherErr != nil {
 		t.Fatalf("unrelated workspace blocked: %v", otherErr)
@@ -103,9 +103,9 @@ func testWebhookQuota(t *testing.T, isolation pgx.TxIsoLevel) {
 		t.Fatalf("hook count=%d error=%v", count, err)
 	}
 	var recorded int64
-	const creationEvents = `SELECT count(*) FROM events
-WHERE workspace_id=$1 AND type=$2`
-	if eventErr := f.pool.QueryRow(t.Context(), creationEvents, f.workspaceID, events.WebhookCreated).
+	const creationEvents = `SELECT count(*) FROM audit_log
+WHERE workspace_id=$1 AND action=$2`
+	if eventErr := f.pool.QueryRow(t.Context(), creationEvents, f.workspaceID, audit.WebhookCreated).
 		Scan(&recorded); eventErr != nil {
 		t.Fatal(eventErr)
 	}

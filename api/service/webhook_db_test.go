@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/auth"
 	"github.com/team-loco/loco/api/db/dbtest"
 	"github.com/team-loco/loco/api/events"
@@ -82,7 +83,7 @@ func TestWebhookLifecycle(t *testing.T) {
 	}
 
 	created, err := s.CreateWebhook(f.owner, &webhookv1.CreateWebhookRequest{
-		WorkspaceId: f.workspaceID, Url: receiverURL, EventTypes: []string{events.EnvironmentCreated},
+		WorkspaceId: f.workspaceID, Url: receiverURL, EventTypes: []string{audit.EnvironmentCreated},
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -93,7 +94,7 @@ func TestWebhookLifecycle(t *testing.T) {
 	hookID := created.GetWebhook().GetId()
 
 	workspaceID := uuid.MustParse(f.workspaceID)
-	for _, eventType := range []string{events.EnvironmentCreated, events.ResourceCreated} {
+	for _, eventType := range []string{audit.EnvironmentCreated, audit.ResourceCreated} {
 		if recordErr := events.Record(
 			f.owner,
 			f.queries,
@@ -108,7 +109,7 @@ func TestWebhookLifecycle(t *testing.T) {
 	if err != nil || len(deliveries.GetDeliveries()) != 1 {
 		t.Fatalf("deliveries = %+v (%v)", deliveries, err)
 	}
-	if d := deliveries.GetDeliveries()[0]; d.GetEventType() != events.EnvironmentCreated ||
+	if d := deliveries.GetDeliveries()[0]; d.GetEventType() != audit.EnvironmentCreated ||
 		d.GetStatus() != webhooks.StatusPending {
 		t.Fatalf("delivery = %+v", d)
 	}
@@ -129,19 +130,23 @@ func TestWebhookLifecycle(t *testing.T) {
 		t.Fatalf("second delete: %v", deleteErr)
 	}
 
-	all := dbtest.Events(t, f.pool)
-	var recorded []genDb.Event
+	all := dbtest.AuditRecords(t, f.pool)
+	var recorded []genDb.AuditLog
 	for _, e := range all {
-		if strings.HasPrefix(e.Type, "webhook.") {
+		if strings.HasPrefix(e.Action, "webhook.") {
 			recorded = append(recorded, e)
 		}
 	}
-	if len(recorded) != 2 || recorded[0].Type != events.WebhookCreated || recorded[1].Type != events.WebhookDeleted {
-		t.Fatalf("webhook events = %+v", recorded)
+	actions := make([]string, len(recorded))
+	for i, e := range recorded {
+		actions[i] = e.Action
+	}
+	if !slices.Equal(actions, []string{audit.WebhookCreated, audit.WebhookDeleted}) {
+		t.Fatalf("webhook records = %v, want created then deleted", actions)
 	}
 	for _, e := range recorded {
-		if e.WorkspaceID == nil || *e.WorkspaceID != workspaceID || e.OrgID == nil || *e.OrgID != f.orgID {
-			t.Fatalf("%s recorded workspace %v org %v", e.Type, e.WorkspaceID, e.OrgID)
+		if !sameScope(e, workspaceID, f.orgID) {
+			t.Fatalf("%s recorded workspace %v org %v", e.Action, e.WorkspaceID, e.OrgID)
 		}
 	}
 }
@@ -314,7 +319,7 @@ func TestUpdateWebhookReroutesPendingDeliveriesAndFiltersNewEvents(t *testing.T)
 	f := newWebhookFixture(t)
 	s := NewWebhookServer(f.pool, f.queries, f.provider, false, limits.Defaults())
 	created, err := s.CreateWebhook(f.owner, &webhookv1.CreateWebhookRequest{
-		WorkspaceId: f.workspaceID, Url: receiverURL, EventTypes: []string{events.EnvironmentCreated},
+		WorkspaceId: f.workspaceID, Url: receiverURL, EventTypes: []string{audit.EnvironmentCreated},
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -328,7 +333,7 @@ func TestUpdateWebhookReroutesPendingDeliveriesAndFiltersNewEvents(t *testing.T)
 			t.Fatalf("record %s: %v", eventType, recordErr)
 		}
 	}
-	record(events.EnvironmentCreated)
+	record(audit.EnvironmentCreated)
 
 	if _, badErr := s.UpdateWebhook(f.owner, &webhookv1.UpdateWebhookRequest{
 		WorkspaceId: f.workspaceID, WebhookId: hookID, Url: "http://hooks.example.test/loco",
@@ -343,17 +348,20 @@ func TestUpdateWebhookReroutesPendingDeliveriesAndFiltersNewEvents(t *testing.T)
 
 	const movedURL = "https://moved.example.test/loco"
 	updated, err := s.UpdateWebhook(f.owner, &webhookv1.UpdateWebhookRequest{
-		WorkspaceId: f.workspaceID, WebhookId: hookID, Url: movedURL, EventTypes: []string{events.ResourceCreated},
+		WorkspaceId: f.workspaceID, WebhookId: hookID, Url: movedURL, EventTypes: []string{audit.ResourceCreated},
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if w := updated.GetWebhook(); w.GetId() != hookID || w.GetUrl() != movedURL ||
-		len(w.GetEventTypes()) != 1 || w.GetEventTypes()[0] != events.ResourceCreated {
-		t.Fatalf("updated = %+v", w)
+	w := updated.GetWebhook()
+	if w.GetId() != hookID || w.GetUrl() != movedURL {
+		t.Fatalf("updated = %+v, want %s at %s", w, hookID, movedURL)
 	}
-	record(events.EnvironmentCreated)
-	record(events.ResourceCreated)
+	if !slices.Equal(w.GetEventTypes(), []string{audit.ResourceCreated}) {
+		t.Fatalf("updated event types = %v, want only %s", w.GetEventTypes(), audit.ResourceCreated)
+	}
+	record(audit.EnvironmentCreated)
+	record(audit.ResourceCreated)
 
 	deliveries, err := s.ListWebhookDeliveries(f.owner, &webhookv1.ListWebhookDeliveriesRequest{
 		WorkspaceId: f.workspaceID, WebhookId: hookID,
@@ -365,7 +373,7 @@ func TestUpdateWebhookReroutesPendingDeliveriesAndFiltersNewEvents(t *testing.T)
 	for _, d := range deliveries.GetDeliveries() {
 		types = append(types, d.GetEventType())
 	}
-	if len(types) != 2 || types[0] != events.ResourceCreated || types[1] != events.EnvironmentCreated {
+	if !slices.Equal(types, []string{audit.ResourceCreated, audit.EnvironmentCreated}) {
 		t.Fatalf("delivered event types newest first = %v", types)
 	}
 	earliest := deliveries.GetDeliveries()[1]
@@ -374,15 +382,15 @@ func TestUpdateWebhookReroutesPendingDeliveriesAndFiltersNewEvents(t *testing.T)
 		t.Fatalf("pending delivery sends to %q (%v), want %q", payload.Url, err, movedURL)
 	}
 
-	all := dbtest.Events(t, f.pool)
+	all := dbtest.AuditRecords(t, f.pool)
 	var changes int
 	for _, e := range all {
-		if e.Type == events.WebhookUpdated && e.SubjectID != nil && e.SubjectID.String() == hookID {
+		if e.Action == audit.WebhookUpdated && targets(e, hookID) {
 			changes++
 		}
 	}
 	if changes != 1 {
-		t.Fatalf("%s events = %d, want 1", events.WebhookUpdated, changes)
+		t.Fatalf("%s events = %d, want 1", audit.WebhookUpdated, changes)
 	}
 }
 
@@ -399,7 +407,7 @@ func TestWebhookDeliveriesPageAndFilterByStatus(t *testing.T) {
 	hookID := created.GetWebhook().GetId()
 	workspaceID := uuid.MustParse(f.workspaceID)
 	for range 3 {
-		event := events.Event{Type: events.ResourceUpdated, WorkspaceID: &workspaceID}
+		event := events.Event{Type: audit.ResourceUpdated, WorkspaceID: &workspaceID}
 		if recordErr := events.Record(f.owner, f.queries, event); recordErr != nil {
 			t.Fatalf("record: %v", recordErr)
 		}
@@ -577,7 +585,7 @@ func TestSendTestEventReachesOnlyItsWebhook(t *testing.T) {
 		}
 		return created.GetWebhook().GetId()
 	}
-	tested := create(events.EnvironmentCreated)
+	tested := create(audit.EnvironmentCreated)
 	sibling := create()
 
 	if _, sendErr := s.SendTestEvent(f.owner, &webhookv1.SendTestEventRequest{
@@ -593,7 +601,7 @@ func TestSendTestEventReachesOnlyItsWebhook(t *testing.T) {
 
 	var receivers []string
 	rows, err := f.pool.Query(t.Context(), `SELECT d.webhook_id::text FROM webhook_deliveries d
-		JOIN events e ON e.seq = d.event_seq WHERE e.type = $1`, events.WebhookTest)
+		JOIN audit_log a ON a.seq = d.audit_seq WHERE a.action = $1`, audit.WebhookTest)
 	if err != nil {
 		t.Fatalf("test deliveries: %v", err)
 	}
@@ -666,16 +674,16 @@ func TestRotateWebhookSecretKeepsThePreviousSecretForTheGracePeriod(t *testing.T
 		t.Fatalf("after rotating without a grace period = %+v", row)
 	}
 
-	var rotations []genDb.Event
-	for _, e := range dbtest.Events(t, f.pool) {
-		if e.Type == events.WebhookSecretRotated && e.SubjectID != nil && e.SubjectID.String() == hookID {
+	var rotations []genDb.AuditLog
+	for _, e := range dbtest.AuditRecords(t, f.pool) {
+		if e.Action == audit.WebhookSecretRotated && targets(e, hookID) {
 			rotations = append(rotations, e)
 		}
 	}
 	if len(rotations) != 2 {
-		t.Fatalf("%s events = %d, want 2", events.WebhookSecretRotated, len(rotations))
+		t.Fatalf("%s events = %d, want 2", audit.WebhookSecretRotated, len(rotations))
 	}
-	if grace := expires.Sub(rotations[0].CreatedAt); grace != hour*time.Second {
+	if grace := expires.Sub(rotations[0].OccurredAt); grace != hour*time.Second {
 		t.Fatalf("previous secret expires %s after the rotation, want an hour", grace)
 	}
 }
@@ -727,4 +735,17 @@ func TestWebhookNameIsOptionalAndUpdatable(t *testing.T) {
 	if got[named.GetWebhook().GetId()] != renamed || got[unnamed.GetWebhook().GetId()] != "" {
 		t.Fatalf("listed names = %v", got)
 	}
+}
+
+// sameScope reports whether a record belongs to the workspace in the organization.
+func sameScope(e genDb.AuditLog, workspaceID, orgID uuid.UUID) bool {
+	if e.WorkspaceID == nil || e.OrgID == nil {
+		return false
+	}
+	return *e.WorkspaceID == workspaceID && *e.OrgID == orgID
+}
+
+// targets reports whether a record's target is id.
+func targets(e genDb.AuditLog, id string) bool {
+	return e.TargetID != nil && e.TargetID.String() == id
 }

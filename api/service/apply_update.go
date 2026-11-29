@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/limits"
@@ -60,12 +61,12 @@ func (a *applier) update(ctx context.Context, qtx *genDb.Queries, op configplan.
 	if domainErr := a.syncDomains(ctx, qtx, res.ID, op.Desired.Domains); domainErr != nil {
 		return domainErr
 	}
-	if eventErr := events.Record(ctx, qtx, events.Event{
-		Type:          events.ResourceUpdated,
+	if eventErr := audit.Record(ctx, qtx, audit.Action{
+		Name:          audit.ResourceUpdated,
 		EnvironmentID: new(a.env.ID),
 		WorkspaceID:   new(res.WorkspaceID),
-		SubjectType:   events.SubjectResource,
-		SubjectID:     new(res.ID),
+		Target:        audit.Target{Type: events.SubjectResource, ID: new(res.ID)},
+		Changes:       planChanges(op),
 		Data:          map[string]any{events.FieldPartial: a.partial, events.FieldPaths: changePaths(op)},
 	}); eventErr != nil {
 		return eventErr
@@ -116,14 +117,23 @@ func (a *applier) stop(ctx context.Context, qtx *genDb.Queries, res genDb.Resour
 	if stopErr := a.stopRemovedRegions(ctx, qtx, res, nil); stopErr != nil {
 		return stopErr
 	}
-	return events.Record(ctx, qtx, events.Event{
-		Type:          events.ResourceUpdated,
+	return audit.Record(ctx, qtx, audit.Action{
+		Name:          audit.ResourceUpdated,
 		EnvironmentID: new(a.env.ID),
 		WorkspaceID:   new(res.WorkspaceID),
-		SubjectType:   events.SubjectResource,
-		SubjectID:     new(res.ID),
+		Target:        audit.Target{Type: events.SubjectResource, ID: new(res.ID)},
+		Changes:       planChanges(op),
 		Data:          map[string]any{events.FieldPartial: a.partial, events.FieldPaths: changePaths(op)},
 	})
+}
+
+// planChanges is each configuration path the operation changes, with its value before and after.
+func planChanges(op configplan.Operation) map[string]audit.Change {
+	changes := make(map[string]audit.Change, len(op.Changes))
+	for _, change := range op.Changes {
+		changes[change.Path] = audit.Change{Before: change.Before, After: change.After}
+	}
+	return changes
 }
 
 func changePaths(op configplan.Operation) []string {
@@ -213,13 +223,12 @@ func (a *applier) syncDomains(ctx context.Context, qtx *genDb.Queries, resourceI
 		if wasPrimary {
 			primary = ""
 		}
-		if eventErr := events.Record(ctx, qtx, events.Event{
-			Type:          events.DomainDeleted,
+		if eventErr := audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.DomainDeleted,
 			EnvironmentID: new(a.env.ID),
 			WorkspaceID:   new(a.env.WorkspaceID),
 			ResourceID:    new(resourceID),
-			SubjectType:   events.SubjectDomain,
-			SubjectID:     new(row.ID),
+			Target:        audit.Target{Type: events.SubjectDomain, ID: new(row.ID)},
 			Data:          domainEventData(row.Domain, row.DomainSource, wasPrimary, nil),
 		}); eventErr != nil {
 			return eventErr
@@ -265,13 +274,12 @@ func (a *applier) setPrimaryDomain(ctx context.Context, qtx *genDb.Queries, reso
 	if _, setErr := qtx.SetResourceDomainPrimary(ctx, setParams); setErr != nil {
 		return fmt.Errorf("set primary domain: %w", setErr)
 	}
-	return events.Record(ctx, qtx, events.Event{
-		Type:          events.DomainUpdated,
+	return audit.Record(ctx, qtx, audit.Action{
+		Name:          audit.DomainUpdated,
 		EnvironmentID: new(a.env.ID),
 		WorkspaceID:   new(a.env.WorkspaceID),
 		ResourceID:    new(resourceID),
-		SubjectType:   events.SubjectDomain,
-		SubjectID:     new(domainID),
+		Target:        audit.Target{Type: events.SubjectDomain, ID: new(domainID)},
 		Data:          map[string]any{events.FieldPrimary: true},
 	})
 }

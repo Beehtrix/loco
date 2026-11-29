@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2/connectinprocess"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/gen/go/loco/event/v1/eventv1connect"
 
 	"connectrpc.com/connect/v2"
@@ -15,6 +16,7 @@ import (
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/limits"
 	"github.com/team-loco/loco/api/reqctx"
+	auditv1 "github.com/team-loco/loco/gen/go/loco/audit/v1"
 	environmentv1 "github.com/team-loco/loco/gen/go/loco/environment/v1"
 	eventv1 "github.com/team-loco/loco/gen/go/loco/event/v1"
 )
@@ -75,20 +77,20 @@ func newScopedAuditFixture(t *testing.T) *scopedAuditFixture {
 	result := &scopedAuditFixture{f, workspaces[0], resources[0], resources[1], workspaces[1], otherOrg.ID}
 	for _, resourceID := range resources {
 		for _, kind := range []string{
-			events.ResourceUpdated,
-			events.DeploymentDeleted,
-			events.DomainDeleted,
+			events.ResourceRecovered,
+			events.DeploymentFailed,
+			events.DeploymentCanceled,
 			events.BuildCanceled,
-			events.SecretDeleted,
+			events.DeploymentReady,
 		} {
 			subject := events.SubjectResource
 			subjectID := resourceID
-			if kind == events.DeploymentDeleted {
+			if kind == events.DeploymentFailed {
 				subject = events.SubjectDeployment
 				subjectID = uuid.New()
 			}
-			if kind == events.DomainDeleted {
-				subject = events.SubjectDomain
+			if kind == events.DeploymentCanceled {
+				subject = events.SubjectDeployment
 				subjectID = uuid.New()
 			}
 			if kind == events.BuildCanceled {
@@ -103,7 +105,7 @@ func newScopedAuditFixture(t *testing.T) *scopedAuditFixture {
 	}
 	for _, workspaceID := range workspaces {
 		ev := events.Event{
-			Type:        events.WorkspaceUpdated,
+			Type:        events.ResourceDeleted,
 			WorkspaceID: new(workspaceID),
 			SubjectType: events.SubjectWorkspace,
 			SubjectID:   new(workspaceID),
@@ -115,7 +117,7 @@ func newScopedAuditFixture(t *testing.T) *scopedAuditFixture {
 	return result
 }
 
-func auditScope(t *testing.T, entityType genDb.EntityType, entityID uuid.UUID, scope genDb.Scope) context.Context {
+func scopedPrincipal(t *testing.T, entityType genDb.EntityType, entityID uuid.UUID, scope genDb.Scope) context.Context {
 	t.Helper()
 	scopes := []genDb.EntityScope{{EntityType: entityType, EntityID: entityID, Scope: scope}}
 	return reqctx.WithPrincipal(t.Context(), reqctx.Principal{Scopes: scopes})
@@ -135,7 +137,7 @@ func TestListEventsUsesNarrowestScopeAndParents(t *testing.T) {
 		code        connect.Code
 		count       int
 	}{
-		{"organization admin", genDb.EntityTypeOrganization, orgID, genDb.ScopeAdmin, "", "", 0, 13},
+		{"organization admin", genDb.EntityTypeOrganization, orgID, genDb.ScopeAdmin, "", "", 0, 12},
 		{
 			"organization reader denied",
 			genDb.EntityTypeOrganization,
@@ -211,7 +213,7 @@ func TestListEventsUsesNarrowestScopeAndParents(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := &eventv1.ListEventsRequest{OrgId: f.orgID, WorkspaceId: tc.workspaceID, ResourceId: tc.resourceID}
-			resp, err := f.events.ListEvents(auditScope(t, tc.entityType, tc.entityID, tc.scope), req)
+			resp, err := f.events.ListEvents(scopedPrincipal(t, tc.entityType, tc.entityID, tc.scope), req)
 			if tc.code != 0 {
 				if codeOf(err) != tc.code {
 					t.Fatalf("error=%v, want %s", err, tc.code)
@@ -236,7 +238,7 @@ func TestListEventsUsesNarrowestScopeAndParents(t *testing.T) {
 	}
 	request := &eventv1.ListEventsRequest{OrgId: f.otherOrgID.String(), ResourceId: f.resourceID.String()}
 	if _, err := f.events.ListEvents(
-		auditScope(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead),
+		scopedPrincipal(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead),
 		request,
 	); codeOf(
 		err,
@@ -246,7 +248,7 @@ func TestListEventsUsesNarrowestScopeAndParents(t *testing.T) {
 	missing := uuid.New()
 	request = &eventv1.ListEventsRequest{OrgId: f.orgID, ResourceId: missing.String()}
 	if _, err := f.events.ListEvents(
-		auditScope(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead),
+		scopedPrincipal(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead),
 		request,
 	); codeOf(
 		err,
@@ -261,7 +263,7 @@ func TestListEventsUsesNarrowestScopeAndParents(t *testing.T) {
 func TestListEventsChecksWorkspaceAuthorizationBeforeParents(t *testing.T) {
 	t.Parallel()
 	f := newScopedAuditFixture(t)
-	ctx := auditScope(t, genDb.EntityTypeWorkspace, f.workspaceID, genDb.ScopeAdmin)
+	ctx := scopedPrincipal(t, genDb.EntityTypeWorkspace, f.workspaceID, genDb.ScopeAdmin)
 	wrongOrg := &eventv1.ListEventsRequest{OrgId: f.otherOrgID.String(), WorkspaceId: f.workspaceID.String()}
 	if _, err := f.events.ListEvents(ctx, wrongOrg); codeOf(err) != connect.CodeNotFound {
 		t.Fatalf("workspace organization mismatch=%v", err)
@@ -273,12 +275,12 @@ func TestListEventsChecksWorkspaceAuthorizationBeforeParents(t *testing.T) {
 			t.Fatalf("unauthorized workspace=%v", err)
 		}
 	}
-	_, err := f.events.ListEvents(auditScope(t, genDb.EntityTypeWorkspace, missing, genDb.ScopeAdmin),
+	_, err := f.events.ListEvents(scopedPrincipal(t, genDb.EntityTypeWorkspace, missing, genDb.ScopeAdmin),
 		&eventv1.ListEventsRequest{OrgId: f.orgID, WorkspaceId: missing.String()})
 	if codeOf(err) != connect.CodeNotFound {
 		t.Fatalf("authorized missing workspace=%v", err)
 	}
-	_, err = f.events.ListEvents(auditScope(t, genDb.EntityTypeResource, missing, genDb.ScopeRead),
+	_, err = f.events.ListEvents(scopedPrincipal(t, genDb.EntityTypeResource, missing, genDb.ScopeRead),
 		&eventv1.ListEventsRequest{OrgId: f.orgID, ResourceId: missing.String()})
 	if codeOf(err) != connect.CodeNotFound {
 		t.Fatalf("authorized missing resource=%v", err)
@@ -288,10 +290,10 @@ func TestListEventsChecksWorkspaceAuthorizationBeforeParents(t *testing.T) {
 func TestListEventsPagesMatchingHistoryAndRetainsDeletedResource(t *testing.T) {
 	t.Parallel()
 	f := newScopedAuditFixture(t)
-	ctx := auditScope(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead)
+	ctx := scopedPrincipal(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead)
 	request := &eventv1.ListEventsRequest{OrgId: f.orgID, ResourceId: f.resourceID.String(), PageSize: 2,
-		Query: "@type:" + events.DomainDeleted + " OR @type:" + events.DeploymentDeleted + " OR @type:" +
-			events.BuildCanceled + " OR @type:" + events.SecretDeleted}
+		Query: "@type:" + events.DeploymentCanceled + " OR @type:" + events.DeploymentFailed + " OR @type:" +
+			events.BuildCanceled + " OR @type:" + events.DeploymentReady}
 	var seqs []int64
 	var kinds []string
 	for {
@@ -320,7 +322,7 @@ func TestListEventsPagesMatchingHistoryAndRetainsDeletedResource(t *testing.T) {
 			f.owner,
 			f.queries,
 			events.Event{
-				Type:        events.SecretDeleted,
+				Type:        events.DeploymentReady,
 				ResourceID:  new(f.resourceID),
 				SubjectType: events.SubjectResource,
 				SubjectID:   new(f.resourceID),
@@ -329,7 +331,12 @@ func TestListEventsPagesMatchingHistoryAndRetainsDeletedResource(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	expected := []string{events.SecretDeleted, events.BuildCanceled, events.DomainDeleted, events.DeploymentDeleted}
+	expected := []string{
+		events.DeploymentReady,
+		events.BuildCanceled,
+		events.DeploymentCanceled,
+		events.DeploymentFailed,
+	}
 	if !slices.Equal(kinds, expected) {
 		t.Fatalf("types=%v, want %v", kinds, expected)
 	}
@@ -342,7 +349,7 @@ func TestListEventsPagesMatchingHistoryAndRetainsDeletedResource(t *testing.T) {
 	request.PageToken = ""
 	request.PageSize = 100
 	response, err := f.events.ListEvents(
-		auditScope(t, genDb.EntityTypeWorkspace, f.workspaceID, genDb.ScopeAdmin),
+		scopedPrincipal(t, genDb.EntityTypeWorkspace, f.workspaceID, genDb.ScopeAdmin),
 		request,
 	)
 	if err != nil {
@@ -375,7 +382,7 @@ func TestDeploymentAndScaleEventsStayInTheirEnvironment(t *testing.T) {
 	}
 	for _, environmentID := range []uuid.UUID{f.envID, stagingID} {
 		wantEnvironmentEvent(t, f, f.resourceID, environmentID, events.DeploymentCreated)
-		wantEnvironmentEvent(t, f, f.resourceID, environmentID, events.ResourceScaled)
+		wantEnvironmentRecord(t, f, f.resourceID, environmentID, audit.ResourceScaled)
 	}
 }
 
@@ -409,7 +416,7 @@ func wantEnvironmentEvent(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := auditScope(t, genDb.EntityTypeResource, resourceID, genDb.ScopeRead)
+	ctx := scopedPrincipal(t, genDb.EntityTypeResource, resourceID, genDb.ScopeRead)
 	response, err := server.ListEvents(ctx, &eventv1.ListEventsRequest{
 		OrgId: owner.OrgID.String(), ResourceId: resourceID.String(), EnvironmentId: environmentID.String(),
 		Query: "@type:" + kind,
@@ -417,13 +424,41 @@ func wantEnvironmentEvent(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.GetEvents()) != 1 {
-		t.Fatalf("%s events in %s = %v, want one", kind, environmentID, response.GetEvents())
+	if len(response.GetEvents()) == 0 {
+		t.Fatalf("no %s events in %s", kind, environmentID)
 	}
-	if event := response.GetEvents()[0]; event.GetEnvironmentId() != environmentID.String() {
-		t.Fatalf("event environment = %s, want %s", event.GetEnvironmentId(), environmentID)
+	for _, event := range response.GetEvents() {
+		if event.GetEnvironmentId() != environmentID.String() {
+			t.Fatalf("event environment = %s, want %s", event.GetEnvironmentId(), environmentID)
+		}
 	}
 	return response.GetEvents()[0]
+}
+
+// wantEnvironmentRecord returns the one audit record of the action on the resource in the environment.
+func wantEnvironmentRecord(
+	t *testing.T,
+	f *deployFixture,
+	resourceID, environmentID uuid.UUID,
+	action string,
+) *auditv1.AuditRecord {
+	t.Helper()
+	owner, err := f.queries.GetWorkspaceOrganizationIDByResourceID(t.Context(), resourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := scopedPrincipal(t, genDb.EntityTypeOrganization, owner.OrgID, genDb.ScopeAdmin)
+	response, err := NewAuditServer(f.pool, f.queries).ListAudit(ctx, &auditv1.ListAuditRequest{
+		OrgId: owner.OrgID.String(), ResourceId: resourceID.String(), EnvironmentId: environmentID.String(),
+		Actions: []string{action},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.GetRecords()) != 1 {
+		t.Fatalf("%s records in %s = %v, want one", action, environmentID, response.GetRecords())
+	}
+	return response.GetRecords()[0]
 }
 
 func TestWorkspaceEventStreamFiltersAndReconnects(t *testing.T) {
@@ -452,7 +487,7 @@ func TestWorkspaceEventStreamFiltersAndReconnects(t *testing.T) {
 		OrgId:       f.orgID,
 		WorkspaceId: f.workspaceID.String(),
 		ResourceId:  f.resourceID.String(),
-		Query:       "@type:" + events.ResourceUpdated,
+		Query:       "@type:" + events.ResourceRecovered,
 	}
 	publishEvents(t, f.pool)
 	stream, err := client.StreamEvents(ctx, request)
@@ -463,10 +498,15 @@ func TestWorkspaceEventStreamFiltersAndReconnects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.GetEvents()) != 1 || first.GetEvents()[0].GetResourceId() != f.resourceID.String() ||
-		first.GetEvents()[0].GetType() != events.ResourceUpdated ||
-		first.GetEvents()[0].GetTitle() != events.ResourceUpdated || first.GetEvents()[0].GetSeverity() != "normal" {
-		t.Fatalf("batch = %v", first)
+	if len(first.GetEvents()) != 1 {
+		t.Fatalf("batch = %v, want one event", first)
+	}
+	got := first.GetEvents()[0]
+	if got.GetResourceId() != f.resourceID.String() || got.GetType() != events.ResourceRecovered {
+		t.Fatalf("event = %v, want %s of the resource", got, events.ResourceRecovered)
+	}
+	if got.GetTitle() != "Recovered" || got.GetSeverity() != "normal" {
+		t.Fatalf("event title %q, severity %q, want Recovered and normal", got.GetTitle(), got.GetSeverity())
 	}
 	if err = stream.Close(); err != nil {
 		t.Fatal(err)
@@ -474,7 +514,7 @@ func TestWorkspaceEventStreamFiltersAndReconnects(t *testing.T) {
 	if err = events.Record(
 		f.owner,
 		f.queries,
-		events.Event{Type: events.ResourceUpdated, ResourceID: &f.resourceID},
+		events.Event{Type: events.ResourceRecovered, ResourceID: &f.resourceID},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -515,43 +555,43 @@ func TestEnvironmentLifecycleEventsStayInTheirEnvironment(t *testing.T) {
 	environmentID := created.GetEnvironmentId()
 	want := func(kind string) {
 		t.Helper()
-		response, listErr := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{
-			OrgId: f.orgID, WorkspaceId: f.workspaceID.String(), EnvironmentId: environmentID, Query: "@type:" + kind,
+		response, listErr := NewAuditServer(f.pool, f.queries).ListAudit(f.owner, &auditv1.ListAuditRequest{
+			OrgId: f.orgID, WorkspaceId: f.workspaceID.String(), EnvironmentId: environmentID, Actions: []string{kind},
 		})
 		if listErr != nil {
 			t.Fatal(listErr)
 		}
-		if len(response.GetEvents()) != 1 {
-			t.Fatalf("%s events = %v, want one", kind, response.GetEvents())
+		if len(response.GetRecords()) != 1 {
+			t.Fatalf("%s records = %v, want one", kind, response.GetRecords())
 		}
-		event := response.GetEvents()[0]
-		if event.GetEnvironmentId() != environmentID || event.GetSubjectId() != environmentID {
-			t.Fatalf("%s event = %v", kind, event)
+		record := response.GetRecords()[0]
+		if record.GetEnvironmentId() != environmentID || record.GetTarget().GetId() != environmentID {
+			t.Fatalf("%s record = %v", kind, record)
 		}
 	}
-	want(events.EnvironmentCreated)
+	want(audit.EnvironmentCreated)
 	if _, err = server.UpdateEnvironment(f.owner, &environmentv1.UpdateEnvironmentRequest{
 		EnvironmentId: environmentID, Name: new("Renamed"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want(events.EnvironmentUpdated)
+	want(audit.EnvironmentUpdated)
 	if _, err = server.DeleteEnvironment(
 		f.owner,
 		&environmentv1.DeleteEnvironmentRequest{EnvironmentId: environmentID},
 	); err != nil {
 		t.Fatal(err)
 	}
-	want(events.EnvironmentDeleted)
+	want(audit.EnvironmentDeleted)
 }
 
 func TestListEventsSearchMatchesTheWhereColumn(t *testing.T) {
 	t.Parallel()
 	f := newScopedAuditFixture(t)
 	for query, want := range map[string]int{
-		"audit-service @type:" + events.DeploymentDeleted: 1,
-		"audit-primary @type:" + events.DeploymentDeleted: 2,
-		"audit-other @type:" + events.DeploymentDeleted:   0,
+		"audit-service @type:" + events.DeploymentFailed: 1,
+		"audit-primary @type:" + events.DeploymentFailed: 2,
+		"audit-other @type:" + events.DeploymentFailed:   0,
 	} {
 		res, err := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{OrgId: f.orgID, Query: query})
 		if err != nil {
@@ -590,7 +630,7 @@ func TestListEventsReadableResourcesOfAWorkspace(t *testing.T) {
 			[]uuid.UUID{f.otherResourceID}, 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := auditScope(t, tc.entityType, tc.entityID, genDb.ScopeRead)
+			ctx := scopedPrincipal(t, tc.entityType, tc.entityID, genDb.ScopeRead)
 			req := &eventv1.ListEventsRequest{
 				OrgId: f.orgID, WorkspaceId: f.workspaceID.String(), ReadableResources: tc.readable,
 			}
@@ -626,7 +666,7 @@ func TestListEventsReadableResourcesOfAWorkspace(t *testing.T) {
 func TestListEventsReadableResourcesOfAnAdminGrant(t *testing.T) {
 	t.Parallel()
 	f := newScopedAuditFixture(t)
-	ctx := auditScope(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeAdmin)
+	ctx := scopedPrincipal(t, genDb.EntityTypeResource, f.resourceID, genDb.ScopeAdmin)
 	got, err := f.events.ListEvents(ctx, &eventv1.ListEventsRequest{
 		OrgId: f.orgID, WorkspaceId: f.workspaceID.String(), ReadableResources: true,
 	})

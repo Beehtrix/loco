@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/auth"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
@@ -97,7 +98,7 @@ func (s *SystemRoleServer) GrantSystemRole(
 			return "", fmt.Errorf("record system role grant: %w", err)
 		}
 		return role, nil
-	}, events.SystemRoleGranted)
+	}, audit.SystemRoleGranted)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +122,7 @@ func (s *SystemRoleServer) RevokeSystemRole(
 			return "", fmt.Errorf("remove system role grant: %w", err)
 		}
 		return *sources.GrantedRole, nil
-	}, events.SystemRoleRevoked)
+	}, audit.SystemRoleRevoked)
 	if err != nil {
 		return nil, err
 	}
@@ -186,10 +187,9 @@ func (s *SystemRoleServer) changeRole(
 func recordRoleChange(
 	ctx context.Context, qtx *genDb.Queries, eventType string, user genDb.User, role genDb.SystemRole,
 ) error {
-	if err := events.Record(ctx, qtx, events.Event{
-		Type:        eventType,
-		SubjectType: events.SubjectUser,
-		SubjectID:   new(user.ID),
+	if err := audit.Record(ctx, qtx, audit.Action{
+		Name:   eventType,
+		Target: audit.Target{Type: events.SubjectUser, ID: new(user.ID), Name: user.Email},
 		Data: map[string]any{
 			events.FieldEmail: user.Email, events.FieldRole: role, events.FieldSource: events.SourceGrant,
 		},

@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/team-loco/loco/api/audit"
+	"github.com/team-loco/loco/api/events"
+
 	"connectrpc.com/connect/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,7 +18,6 @@ import (
 
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
-	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/limits"
 	"github.com/team-loco/loco/api/pkg/secretkeys"
@@ -153,11 +155,10 @@ func (s *WebhookServer) CreateWebhook(
 			return fmt.Errorf("insert webhook: %w", createErr)
 		}
 		row = created
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.WebhookCreated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:        audit.WebhookCreated,
 			WorkspaceID: new(workspaceID),
-			SubjectType: events.SubjectWebhook,
-			SubjectID:   new(row.ID),
+			Target:      audit.Target{Type: events.SubjectWebhook, ID: new(row.ID), Name: row.Name},
 			Data: map[string]any{
 				fieldWebhookName: row.Name, fieldWebhookURL: row.Url, fieldWebhookEvents: row.EventTypes,
 			},
@@ -211,6 +212,15 @@ func (s *WebhookServer) UpdateWebhook(
 	}
 	var row genDb.Webhook
 	err = withTx(ctx, s.db, func(qtx *genDb.Queries) error {
+		before, getErr := qtx.LockWorkspaceWebhook(ctx, genDb.LockWorkspaceWebhookParams{
+			ID: uuid.MustParse(req.GetWebhookId()), WorkspaceID: workspaceID,
+		})
+		if errors.Is(getErr, pgx.ErrNoRows) {
+			return ErrWebhookNotFound
+		}
+		if getErr != nil {
+			return fmt.Errorf("get webhook: %w", getErr)
+		}
 		updated, updateErr := qtx.UpdateWorkspaceWebhook(ctx, genDb.UpdateWorkspaceWebhookParams{
 			ID:          uuid.MustParse(req.GetWebhookId()),
 			WorkspaceID: workspaceID,
@@ -225,11 +235,22 @@ func (s *WebhookServer) UpdateWebhook(
 			return fmt.Errorf("update webhook: %w", updateErr)
 		}
 		row = updated
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.WebhookUpdated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:        audit.WebhookUpdated,
 			WorkspaceID: new(workspaceID),
-			SubjectType: events.SubjectWebhook,
-			SubjectID:   new(row.ID),
+			Target:      audit.Target{Type: events.SubjectWebhook, ID: new(row.ID), Name: before.Name},
+			Changes: audit.Diff(
+				map[string]any{
+					fieldWebhookName:   before.Name,
+					fieldWebhookURL:    before.Url,
+					fieldWebhookEvents: before.EventTypes,
+				},
+				map[string]any{
+					fieldWebhookName:   row.Name,
+					fieldWebhookURL:    row.Url,
+					fieldWebhookEvents: row.EventTypes,
+				},
+			),
 			Data: map[string]any{
 				fieldWebhookName: row.Name, fieldWebhookURL: row.Url, fieldWebhookEvents: row.EventTypes,
 			},
@@ -281,11 +302,10 @@ func (s *WebhookServer) RotateWebhookSecret(
 			return fmt.Errorf("rotate webhook secret: %w", rotateErr)
 		}
 		row = rotated
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.WebhookSecretRotated,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:        audit.WebhookSecretRotated,
 			WorkspaceID: new(workspaceID),
-			SubjectType: events.SubjectWebhook,
-			SubjectID:   new(row.ID),
+			Target:      audit.Target{Type: events.SubjectWebhook, ID: new(row.ID), Name: row.Name},
 			Data:        map[string]any{fieldGracePeriod: req.GetGracePeriodSeconds()},
 		})
 	})
@@ -339,11 +359,10 @@ func (s *WebhookServer) DeleteWebhook(
 		if deleted == 0 {
 			return ErrWebhookNotFound
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:        events.WebhookDeleted,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:        audit.WebhookDeleted,
 			WorkspaceID: new(workspaceID),
-			SubjectType: events.SubjectWebhook,
-			SubjectID:   new(row.ID),
+			Target:      audit.Target{Type: events.SubjectWebhook, ID: new(row.ID), Name: row.Name},
 			Data:        map[string]any{fieldWebhookURL: row.Url},
 		})
 	})
@@ -418,6 +437,9 @@ func (s *WebhookServer) ListWebhookDeliveries(
 	}, nil
 }
 
+// fieldDeliveryID names the delivery webhook_delivery.redelivered queued again.
+const fieldDeliveryID = "deliveryId"
+
 func (s *WebhookServer) RedeliverWebhookDelivery(
 	ctx context.Context,
 	req *webhookv1.RedeliverWebhookDeliveryRequest,
@@ -452,7 +474,12 @@ func (s *WebhookServer) RedeliverWebhookDelivery(
 		if requeueErr := qtx.RequeueWebhookDelivery(ctx, deliveryID); requeueErr != nil {
 			return fmt.Errorf("requeue delivery: %w", requeueErr)
 		}
-		return nil
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:        audit.WebhookDeliveryRedelivered,
+			WorkspaceID: new(workspaceID),
+			Target:      audit.Target{Type: events.SubjectWebhook, ID: new(row.ID), Name: row.Name},
+			Data:        map[string]any{fieldDeliveryID: deliveryID.String()},
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -475,11 +502,10 @@ func (s *WebhookServer) SendTestEvent(
 	if err != nil {
 		return nil, err
 	}
-	if err = events.Record(ctx, s.queries, events.Event{
-		Type:        events.WebhookTest,
+	if err = audit.Record(ctx, s.queries, audit.Action{
+		Name:        audit.WebhookTest,
 		WorkspaceID: new(workspaceID),
-		SubjectType: events.SubjectWebhook,
-		SubjectID:   new(row.ID),
+		Target:      audit.Target{Type: events.SubjectWebhook, ID: new(row.ID), Name: row.Name},
 		Data:        map[string]any{fieldWebhookURL: row.Url},
 	}); err != nil {
 		return nil, err

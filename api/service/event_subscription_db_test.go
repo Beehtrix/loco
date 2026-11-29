@@ -25,6 +25,11 @@ func TestEventSubscriptionsMatchListedScope(t *testing.T) {
 	t.Parallel()
 	f := newScopedAuditFixture(t)
 	f.events.poll = time.Millisecond
+	if err := events.Record(t.Context(), f.queries, events.Event{
+		Type: events.ClusterSilent, ActorType: events.ActorSystem, SubjectType: events.SubjectCluster,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	publishEvents(t, f.pool)
 	org := uuid.MustParse(f.orgID)
 	for _, tc := range []struct {
@@ -41,7 +46,7 @@ func TestEventSubscriptionsMatchListedScope(t *testing.T) {
 		{"installation audit", genDb.EntityTypeSystem, uuid.Nil, genDb.ScopeRead,
 			&eventv1.StreamEventsRequest{InstallationOnly: true}},
 		{"installation filtered by type", genDb.EntityTypeSystem, uuid.Nil, genDb.ScopeRead,
-			&eventv1.StreamEventsRequest{Types: []string{"resource.updated"}}},
+			&eventv1.StreamEventsRequest{Types: []string{events.ResourceRecovered}}},
 		{"operator organization audit", genDb.EntityTypeSystem, uuid.Nil, genDb.ScopeRead,
 			&eventv1.StreamEventsRequest{OrgId: f.orgID}},
 		{"workspace audit", genDb.EntityTypeWorkspace, f.workspaceID, genDb.ScopeAdmin,
@@ -52,14 +57,15 @@ func TestEventSubscriptionsMatchListedScope(t *testing.T) {
 			&eventv1.StreamEventsRequest{OrgId: f.orgID, ResourceId: f.resourceID.String()}},
 		{"resource reader workspace subset", genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead,
 			&eventv1.StreamEventsRequest{OrgId: f.orgID, WorkspaceId: f.workspaceID.String(), ReadableResources: true,
-				ResourceIds: []string{f.resourceID.String(), f.otherResourceID.String()}, Types: []string{"resource.updated"}}},
+				ResourceIds: []string{f.resourceID.String(), f.otherResourceID.String()},
+				Types:       []string{events.ResourceRecovered}}},
 		{"resource reader workspace audit denied", genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead,
 			&eventv1.StreamEventsRequest{OrgId: f.orgID, WorkspaceId: f.workspaceID.String()}},
 		{"wrong organization denied", genDb.EntityTypeResource, f.resourceID, genDb.ScopeRead,
 			&eventv1.StreamEventsRequest{OrgId: f.otherOrgID.String(), ResourceId: f.resourceID.String()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			caller := auditScope(t, tc.entity, tc.id, tc.scope)
+			caller := scopedPrincipal(t, tc.entity, tc.id, tc.scope)
 			r := tc.request
 			listed, listErr := f.events.ListEvents(caller, &eventv1.ListEventsRequest{
 				OrgId: r.GetOrgId(), WorkspaceId: r.GetWorkspaceId(), ResourceId: r.GetResourceId(),
@@ -205,7 +211,7 @@ func TestReadableEventSubscriptionDropsARevokedGrant(t *testing.T) {
 		if recordErr := events.Record(
 			f.owner,
 			f.queries,
-			events.Event{Type: events.ResourceUpdated, ResourceID: &resource},
+			events.Event{Type: events.ResourceRecovered, ResourceID: &resource},
 		); recordErr != nil {
 			t.Fatal(recordErr)
 		}
@@ -236,7 +242,7 @@ func TestReadableEventSubscriptionIncludesNewResources(t *testing.T) {
 	f := newScopedAuditFixture(t)
 	f.events.poll = time.Millisecond
 	publishEvents(t, f.pool)
-	caller := auditScope(t, genDb.EntityTypeWorkspace, f.workspaceID, genDb.ScopeRead)
+	caller := scopedPrincipal(t, genDb.EntityTypeWorkspace, f.workspaceID, genDb.ScopeRead)
 	principal, _ := reqctx.PrincipalFrom(caller)
 	server := connect.NewServer(eventPrincipalInjector{principal}.Interceptor)
 	eventv1connect.RegisterEventServiceHandler(server, f.events)
@@ -266,7 +272,7 @@ func TestReadableEventSubscriptionIncludesNewResources(t *testing.T) {
 			if recordErr := events.Record(
 				f.owner,
 				q,
-				events.Event{Type: events.ResourceUpdated, ResourceID: new(id)},
+				events.Event{Type: events.ResourceRecovered, ResourceID: new(id)},
 			); recordErr != nil {
 				return recordErr
 			}
@@ -296,7 +302,7 @@ func TestEventArrivalCountUsesCursorBeyondCappedHistory(t *testing.T) {
 	f := newEventFixture(t)
 	f.events.poll = time.Millisecond
 	if _, err := f.pool.Exec(t.Context(), `INSERT INTO events(type,org_id,actor_type)
-SELECT 'resource.updated',$1,'system' FROM generate_series(1,$2::int)`, f.orgID, totalCountCap+1); err != nil {
+SELECT 'resource.recovered',$1,'system' FROM generate_series(1,$2::int)`, f.orgID, totalCountCap+1); err != nil {
 		t.Fatal(err)
 	}
 	late, err := f.pool.Begin(t.Context())
@@ -313,14 +319,14 @@ SELECT 'resource.updated',$1,'system' FROM generate_series(1,$2::int)`, f.orgID,
 	if err = events.Record(
 		t.Context(),
 		genDb.New(late),
-		events.Event{Type: events.ResourceUpdated, OrgID: &org, ActorType: events.ActorSystem},
+		events.Event{Type: events.ResourceRecovered, OrgID: &org, ActorType: events.ActorSystem},
 	); err != nil {
 		t.Fatal(err)
 	}
 	if err = events.Record(
 		t.Context(),
 		f.queries,
-		events.Event{Type: events.ResourceUpdated, OrgID: &org, ActorType: events.ActorSystem},
+		events.Event{Type: events.ResourceRecovered, OrgID: &org, ActorType: events.ActorSystem},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +341,7 @@ SELECT 'resource.updated',$1,'system' FROM generate_series(1,$2::int)`, f.orgID,
 	defer cancel()
 	stream, err := client.StreamEvents(
 		ctx,
-		&eventv1.StreamEventsRequest{OrgId: f.orgID, Types: []string{events.ResourceUpdated}},
+		&eventv1.StreamEventsRequest{OrgId: f.orgID, Types: []string{events.ResourceRecovered}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +358,7 @@ SELECT 'resource.updated',$1,'system' FROM generate_series(1,$2::int)`, f.orgID,
 	}
 	request := &eventv1.ListEventsRequest{
 		OrgId:             f.orgID,
-		Types:             []string{events.ResourceUpdated},
+		Types:             []string{events.ResourceRecovered},
 		IncludeTotalCount: true,
 		PageSize:          1,
 	}
@@ -429,7 +435,7 @@ func TestHistoryCursorPrecedesHistoryRead(t *testing.T) {
 	if err = events.Record(
 		t.Context(),
 		f.queries,
-		events.Event{Type: events.ResourceUpdated, OrgID: &org, ActorType: events.ActorSystem},
+		events.Event{Type: events.ResourceRecovered, OrgID: &org, ActorType: events.ActorSystem},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +478,7 @@ func TestZeroHistoryCursorExcludesUnpublishedEvents(t *testing.T) {
 	if err := events.Record(
 		t.Context(),
 		f.queries,
-		events.Event{Type: events.ResourceUpdated, OrgID: &org, ActorType: events.ActorSystem},
+		events.Event{Type: events.ResourceRecovered, OrgID: &org, ActorType: events.ActorSystem},
 	); err != nil {
 		t.Fatal(err)
 	}

@@ -24,12 +24,46 @@ with session(repo / "tests/ui/out/system-audit") as browser:
     expect(page.get_by_role("table", name="Audit events")).to_have_count(0)
     context.close()
 
-    # A system reader reads every organization's events and the installation's own.
+    # A system reader has no audit log: the System sidebar leaves it out and the page says only admins read it.
     context, page, errors = open_page(browser, user="reader", state=state)
+    page.goto(ui + "/system/clusters")
+    expect(
+        page.locator('[data-slot="sidebar"]').get_by_role(
+            "link", name="Clusters", exact=True
+        )
+    ).to_be_visible()
+    expect(
+        page.locator('[data-slot="sidebar"]').get_by_role(
+            "link", name="Audit log", exact=True
+        )
+    ).to_have_count(0)
+    page.goto(ui + "/system/audit")
+    denied = page.get_by_role("alert")
+    expect(
+        denied.get_by_text(
+            "Only installation admins can see the installation audit log", exact=True
+        )
+    ).to_be_visible()
+    expect(denied).to_contain_text("System reader")
+    expect(denied).not_to_contain_text("Member")
+    # Nothing to search, filter or stream for someone who cannot read the log.
+    expect(page.get_by_role("table", name="Audit events")).to_have_count(0)
+    expect(page.get_by_role("combobox", name="Search and filter")).to_have_count(0)
+    expect(page.get_by_role("button", name="Live", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name=re.compile(r"^Past 7 days"))).to_have_count(
+        0
+    )
+    expect(page.get_by_role("button", name="Event", exact=True)).to_have_count(0)
+    context.close()
+
+    # A system admin reads every organization's records and the installation's own.
+    context, page, errors = open_page(browser, user="admin", state=state)
     page.goto(ui + "/dashboard")
     page.locator('[data-slot="account-button"]').click()
     page.get_by_role("menuitemcheckbox", name="System", exact=True).click()
     sidebar = page.locator('[data-slot="sidebar"]')
+    # An organization's sidebar has its own Audit log link; wait for the System sidebar.
+    expect(sidebar.get_by_role("link", name="Clusters", exact=True)).to_be_visible()
     sidebar.get_by_role("link", name="Audit log", exact=True).click()
     expect(page).to_have_url(re.compile(r"/system/audit"))
     expect(page.locator('[data-slot="system-tag"]')).to_have_text("System")
@@ -49,7 +83,7 @@ with session(repo / "tests/ui/out/system-audit") as browser:
         1
     )
 
-    # The reader is not a member: the column names each organization.
+    # The column names each organization.
     expect(suspended).to_contain_text("acme")
     expect(updated.filter(has_text="labs")).to_have_count(1)
 

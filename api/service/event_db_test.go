@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/auth"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
@@ -24,6 +25,7 @@ import (
 	"github.com/team-loco/loco/api/limits"
 	"github.com/team-loco/loco/api/reqctx"
 	"github.com/team-loco/loco/api/tvm"
+	auditv1 "github.com/team-loco/loco/gen/go/loco/audit/v1"
 	eventv1 "github.com/team-loco/loco/gen/go/loco/event/v1"
 	"github.com/team-loco/loco/gen/go/loco/event/v1/eventv1connect"
 	orgv1 "github.com/team-loco/loco/gen/go/loco/org/v1"
@@ -37,6 +39,7 @@ type eventFixture struct {
 	tenant  tenant
 	machine *tvm.VendingMachine
 	events  *EventServer
+	audit   *AuditServer
 	owner   context.Context
 	orgID   string
 }
@@ -66,6 +69,7 @@ func newEventFixture(t *testing.T) *eventFixture {
 		tenant:  tn,
 		machine: machine,
 		events:  NewEventServer(pool, queries),
+		audit:   NewAuditServer(pool, queries),
 		owner:   tn.owner(t),
 		orgID:   tn.orgID.String(),
 	}
@@ -81,12 +85,19 @@ func eventTypes(list []*eventv1.Event) []string {
 
 func TestSignupAndOrgCreationAreRecorded(t *testing.T) {
 	f := newEventFixture(t)
-	all := dbtest.Events(t, f.pool)
-	if len(all) != 2 || all[0].Type != events.UserCreated || all[1].Type != events.OrgCreated {
-		t.Fatalf("events = %+v", all)
+	all := dbtest.AuditRecords(t, f.pool)
+	if got := recordActions(all); !slices.Equal(got, []string{audit.UserCreated, audit.OrgCreated}) {
+		t.Fatalf("audit records = %v, want user.created then org.created", got)
 	}
-	if all[1].OrgID == nil || all[1].OrgID.String() != f.orgID || all[1].ActorType != "user" {
-		t.Fatalf("org event = %+v", all[1])
+	org := all[1]
+	if org.OrgID == nil || org.OrgID.String() != f.orgID {
+		t.Fatalf("org record scope = %v, want %s", org.OrgID, f.orgID)
+	}
+	if org.PrincipalType != genDb.PrincipalTypeUser {
+		t.Fatalf("org record principal = %s, want user", org.PrincipalType)
+	}
+	if got := dbtest.Events(t, f.pool); len(got) != 0 {
+		t.Fatalf("events = %+v, want none", got)
 	}
 }
 
@@ -107,21 +118,21 @@ func TestAuthorizeEventScopeForAnOrganization(t *testing.T) {
 	}
 }
 
-func TestListOrganizationEventsAuthorizationPagingAndFilter(t *testing.T) {
+func TestListOrganizationAuditAuthorizationPagingAndFilter(t *testing.T) {
 	t.Parallel()
 	f := newEventFixture(t)
 	orgID := uuid.MustParse(f.orgID)
 	for range 5 {
-		if recordErr := events.Record(
+		if recordErr := audit.Record(
 			f.owner,
 			f.queries,
-			events.Event{Type: events.OrgUpdated, OrgID: &orgID},
+			audit.Action{Name: audit.OrgUpdated, OrgID: &orgID},
 		); recordErr != nil {
 			t.Fatalf("record: %v", recordErr)
 		}
 	}
 
-	first, err := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{
+	first, err := f.audit.ListAudit(f.owner, &auditv1.ListAuditRequest{
 		OrgId: f.orgID, PageSize: 4, IncludeTotalCount: true,
 	})
 	if err != nil {
@@ -130,36 +141,50 @@ func TestListOrganizationEventsAuthorizationPagingAndFilter(t *testing.T) {
 	if first.GetTotalCount() != 6 {
 		t.Fatalf("total = %d, want 6", first.GetTotalCount())
 	}
-	if len(first.GetEvents()) != 4 || first.GetNextPageToken() == "" {
-		t.Fatalf("first page = %v next=%q", eventTypes(first.GetEvents()), first.GetNextPageToken())
+	if len(first.GetRecords()) != 4 || first.GetNextPageToken() == "" {
+		t.Fatalf("first page = %v next=%q", auditActions(first.GetRecords()), first.GetNextPageToken())
 	}
-	second, err := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{
+	second, err := f.audit.ListAudit(f.owner, &auditv1.ListAuditRequest{
 		OrgId: f.orgID, PageSize: 4, PageToken: first.GetNextPageToken(),
 	})
-	if err != nil || len(second.GetEvents()) != 2 || second.GetNextPageToken() != "" || second.GetTotalCount() != 0 {
-		t.Fatalf("second page = %v (%v)", eventTypes(second.GetEvents()), err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	full, err := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{OrgId: f.orgID, PageSize: 3})
+	if len(second.GetRecords()) != 2 {
+		t.Fatalf("second page = %v, want two records", auditActions(second.GetRecords()))
+	}
+	if second.GetNextPageToken() != "" || second.GetTotalCount() != 0 {
+		t.Fatalf("second page token %q, count %d, want neither", second.GetNextPageToken(), second.GetTotalCount())
+	}
+	full, err := f.audit.ListAudit(f.owner, &auditv1.ListAuditRequest{OrgId: f.orgID, PageSize: 3})
 	if err != nil || full.GetNextPageToken() == "" {
 		t.Fatalf("first of two full pages: token %q (%v)", full.GetNextPageToken(), err)
 	}
-	last, err := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{
+	last, err := f.audit.ListAudit(f.owner, &auditv1.ListAuditRequest{
 		OrgId: f.orgID, PageSize: 3, PageToken: full.GetNextPageToken(),
 	})
-	if err != nil || len(last.GetEvents()) != 3 || last.GetNextPageToken() != "" {
-		t.Fatalf("exactly full last page = %d events, token %q (%v)",
-			len(last.GetEvents()), last.GetNextPageToken(), err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := second.GetEvents()[1]; got.GetType() != events.OrgCreated ||
-		got.GetData().GetFields()["name"].GetStringValue() != "acme" || got.GetActorEmail() != auditOwnerEmail {
-		t.Fatalf("oldest event = %+v", got)
+	if len(last.GetRecords()) != 3 || last.GetNextPageToken() != "" {
+		t.Fatalf("exactly full last page = %d records, token %q", len(last.GetRecords()), last.GetNextPageToken())
+	}
+	oldest := second.GetRecords()[1]
+	if oldest.GetAction() != audit.OrgCreated {
+		t.Fatalf("oldest record = %s, want %s", oldest.GetAction(), audit.OrgCreated)
+	}
+	if name := oldest.GetData().GetFields()["name"].GetStringValue(); name != membershipOrgName {
+		t.Fatalf("oldest record name = %q, want %s", name, membershipOrgName)
+	}
+	if email := oldest.GetPrincipal().GetEmail(); email != auditOwnerEmail {
+		t.Fatalf("oldest record principal = %q, want %s", email, auditOwnerEmail)
 	}
 
-	filtered, err := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{
-		OrgId: f.orgID, Query: "@type:" + events.OrgCreated,
+	filtered, err := f.audit.ListAudit(f.owner, &auditv1.ListAuditRequest{
+		OrgId: f.orgID, Query: "@type:" + audit.OrgCreated,
 	})
-	if err != nil || len(filtered.GetEvents()) != 1 {
-		t.Fatalf("filtered = %v (%v)", eventTypes(filtered.GetEvents()), err)
+	if err != nil || len(filtered.GetRecords()) != 1 {
+		t.Fatalf("filtered = %v (%v)", auditActions(filtered.GetRecords()), err)
 	}
 
 	outsider, err := f.queries.CreateUser(t.Context(), genDb.CreateUserParams{Email: "outsider@acme.test"})
@@ -171,11 +196,25 @@ func TestListOrganizationEventsAuthorizationPagingAndFilter(t *testing.T) {
 	}); grantErr != nil {
 		t.Fatalf("grant: %v", grantErr)
 	}
-	_, err = f.events.ListEvents(scoped(t, f.queries, outsider.ID), &eventv1.ListEventsRequest{
+	_, err = f.audit.ListAudit(scoped(t, f.queries, outsider.ID), &auditv1.ListAuditRequest{
 		OrgId: f.orgID,
 	})
 	if codeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("reader listed the audit log: %v", err)
+	}
+}
+
+// recordEvents records an installation event of each type, in order.
+func recordEvents(t *testing.T, f *eventFixture, types ...string) {
+	t.Helper()
+	for _, kind := range types {
+		if err := events.Record(
+			t.Context(),
+			f.queries,
+			events.Event{Type: kind, ActorType: events.ActorSystem},
+		); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -211,6 +250,7 @@ func TestStreamEventsRequiresSystemAndFollows(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	recordEvents(t, f, events.BuildCreated, events.BuildStarted)
 	publishEvents(t, f.pool)
 	stream, err := client.StreamEvents(ctx, &eventv1.StreamEventsRequest{})
 	if err != nil {
@@ -224,11 +264,11 @@ func TestStreamEventsRequiresSystemAndFollows(t *testing.T) {
 		}
 		initial = append(initial, eventTypes(message.GetEvents())...)
 	}
-	if want := []string{events.UserCreated, events.OrgCreated}; !slices.Equal(initial, want) {
+	if want := []string{events.BuildCreated, events.BuildStarted}; !slices.Equal(initial, want) {
 		t.Fatalf("initial events = %v, want %v", initial, want)
 	}
 
-	if recordErr := events.Record(f.owner, f.queries, events.Event{Type: events.TokenCreated}); recordErr != nil {
+	if recordErr := events.Record(f.owner, f.queries, events.Event{Type: events.BuildFailed}); recordErr != nil {
 		t.Fatalf("record: %v", recordErr)
 	}
 	publishEvents(t, f.pool)
@@ -236,7 +276,7 @@ func TestStreamEventsRequiresSystemAndFollows(t *testing.T) {
 	if receiveErr != nil {
 		t.Fatalf("no follow-up batch: %v", receiveErr)
 	}
-	if got := eventTypes(streamMessage.GetEvents()); len(got) != 1 || got[0] != events.TokenCreated {
+	if got := eventTypes(streamMessage.GetEvents()); len(got) != 1 || got[0] != events.BuildFailed {
 		t.Fatalf("follow-up batch = %v", got)
 	}
 	environmentID := uuid.New()
@@ -302,6 +342,7 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
+	recordEvents(t, f, events.BuildCreated)
 	open, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -317,14 +358,14 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	if recordErr := events.Record(
 		ctx,
 		genDb.New(open),
-		events.Event{Type: events.WorkspaceCreated, ActorType: events.ActorSystem},
+		events.Event{Type: events.BuildFailed, ActorType: events.ActorSystem},
 	); recordErr != nil {
 		t.Fatalf("record in open transaction: %v", recordErr)
 	}
 	if recordErr := events.Record(
 		ctx,
 		f.queries,
-		events.Event{Type: events.WorkspaceUpdated, ActorType: events.ActorSystem},
+		events.Event{Type: events.BuildStarted, ActorType: events.ActorSystem},
 	); recordErr != nil {
 		t.Fatalf("record committed: %v", recordErr)
 	}
@@ -337,7 +378,7 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	batches := receiveBatches(stream)
 	var delivered []string
 	var cursor string
-	for len(delivered) < 3 {
+	for len(delivered) < 2 {
 		next, ok := <-batches
 		if !ok {
 			t.Fatalf("stream ended after %v", delivered)
@@ -346,9 +387,8 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 		cursor = next.cursor
 	}
 	if want := []string{
-		events.UserCreated,
-		events.OrgCreated,
-		events.WorkspaceUpdated,
+		events.BuildCreated,
+		events.BuildStarted,
 	}; !slices.Equal(
 		delivered,
 		want,
@@ -360,7 +400,7 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 		t.Fatalf("commit: %v", commitErr)
 	}
 	publishEvents(t, f.pool)
-	want := []string{events.UserCreated, events.OrgCreated, events.WorkspaceUpdated, events.WorkspaceCreated}
+	want := []string{events.BuildCreated, events.BuildStarted, events.BuildFailed}
 	for len(delivered) < len(want) {
 		next, ok := <-batches
 		if !ok {
@@ -377,7 +417,7 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	if recordErr := events.Record(
 		t.Context(),
 		f.queries,
-		events.Event{Type: events.WorkspaceDeleted, ActorType: events.ActorSystem},
+		events.Event{Type: audit.WorkspaceDeleted, ActorType: events.ActorSystem},
 	); recordErr != nil {
 		t.Fatalf("record after reconnect: %v", recordErr)
 	}
@@ -392,7 +432,7 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	if receiveErr != nil {
 		t.Fatalf("no batch after resume: %v", receiveErr)
 	}
-	if got := eventTypes(resumedMessage.GetEvents()); !slices.Equal(got, []string{events.WorkspaceDeleted}) {
+	if got := eventTypes(resumedMessage.GetEvents()); !slices.Equal(got, []string{audit.WorkspaceDeleted}) {
 		t.Fatalf("resumed batch = %v", got)
 	}
 
@@ -418,6 +458,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER fail_event_insert BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION fail_event_insert();
+CREATE TRIGGER fail_audit_insert BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION fail_event_insert();
 `
 
 func TestMutationFailsWithoutItsEvent(t *testing.T) {
@@ -463,7 +504,8 @@ func TestListEventsCapsTotalCount(t *testing.T) {
 	f := newEventFixture(t)
 	if _, err := f.pool.Exec(t.Context(), `
 INSERT INTO events (type, org_id, actor_type)
-SELECT 'org.updated', $1, 'system' FROM generate_series(1, $2::int)`, f.orgID, totalCountCap+5); err != nil {
+SELECT CASE WHEN g = 1 THEN 'build.failed' ELSE 'build.started' END, $1, 'system'
+FROM generate_series(1, $2::int) g`, f.orgID, totalCountCap+5); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -471,7 +513,7 @@ SELECT 'org.updated', $1, 'system' FROM generate_series(1, $2::int)`, f.orgID, t
 		want  int32
 	}{
 		{"", totalCountCap + 1},
-		{"@type:" + events.OrgCreated, 1},
+		{"@type:" + events.BuildFailed, 1},
 	} {
 		got, err := f.events.ListEvents(f.owner, &eventv1.ListEventsRequest{
 			OrgId: f.orgID, PageSize: 1, Query: tc.query, IncludeTotalCount: true,
@@ -489,4 +531,12 @@ func TestListEventsRejectsAMalformedPageToken(t *testing.T) {
 	if codeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("err = %v, want invalid argument", err)
 	}
+}
+
+func recordActions(records []genDb.AuditLog) []string {
+	out := make([]string, len(records))
+	for i, r := range records {
+		out[i] = r.Action
+	}
+	return out
 }

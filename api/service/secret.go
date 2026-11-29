@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/authz/actions"
 	"github.com/team-loco/loco/api/events"
@@ -312,7 +313,30 @@ func (s *SecretServer) writeSecrets(
 	}
 	revision := lockedRevision + 1
 	response.Revision = revision
-	return events.Record(ctx, qtx, target.event(events.SecretSet, params.Names, revision))
+	action := target.action(audit.SecretSet, params.Names, revision)
+	action.Changes = secretChanges(params)
+	return audit.Record(ctx, qtx, action)
+}
+
+// secretChanges pairs each written secret's version before and after, its value masked; a new
+// secret has no version before.
+func secretChanges(params genDb.UpsertSecretsParams) map[string]audit.Change {
+	changes := make(map[string]audit.Change, len(params.Names))
+	for i, name := range params.Names {
+		version := params.Versions[i]
+		change := audit.Change{After: secretVersion{Version: version, Value: audit.Masked}}
+		if version > 1 {
+			change.Before = secretVersion{Version: version - 1, Value: audit.Masked}
+		}
+		changes[name] = change
+	}
+	return changes
+}
+
+// secretVersion is one side of a secret's change in secret.set.
+type secretVersion struct {
+	Version int32  `json:"version"`
+	Value   string `json:"value"`
 }
 
 // checkPlacementSizes refuses values that make the secrets a placement reads too large.
@@ -342,13 +366,12 @@ func (s *SecretServer) checkPlacementSizes(
 	return nil
 }
 
-func (t secretTarget) event(eventType string, names []string, revision int64) events.Event {
-	return events.Event{
-		Type:          eventType,
+func (t secretTarget) action(name string, names []string, revision int64) audit.Action {
+	return audit.Action{
+		Name:          name,
 		EnvironmentID: new(t.env.ID),
 		WorkspaceID:   new(t.env.WorkspaceID),
-		SubjectType:   events.SubjectEnvironment,
-		SubjectID:     new(t.env.ID),
+		Target:        audit.Target{Type: events.SubjectEnvironment, ID: new(t.env.ID), Name: t.env.Name},
 		Data: map[string]any{
 			events.FieldNames:         names,
 			events.FieldEnvironmentID: t.env.ID,
@@ -508,7 +531,7 @@ func (s *SecretServer) DeleteSecrets(
 			return bumpErr
 		}
 		revision = lockedRevision + 1
-		return events.Record(ctx, qtx, target.event(events.SecretDeleted, names, revision))
+		return audit.Record(ctx, qtx, target.action(audit.SecretDeleted, names, revision))
 	})
 	if err != nil {
 		return nil, err
@@ -701,12 +724,11 @@ func (s *SecretServer) rewrapEnvironmentKey(
 		}); updateErr != nil {
 			return fmt.Errorf("rewrap environment key: %w", updateErr)
 		}
-		return events.Record(ctx, qtx, events.Event{
-			Type:          events.SecretKeyRewrapped,
+		return audit.Record(ctx, qtx, audit.Action{
+			Name:          audit.SecretKeyRewrapped,
 			EnvironmentID: new(env.ID),
 			WorkspaceID:   new(env.WorkspaceID),
-			SubjectType:   events.SubjectEnvironment,
-			SubjectID:     new(env.ID),
+			Target:        audit.Target{Type: events.SubjectEnvironment, ID: new(env.ID)},
 			Data: map[string]any{
 				events.FieldEnvironmentID: env.ID,
 				events.FieldKekID:         rewrapped.KeyID,

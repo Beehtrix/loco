@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/db/dbtest"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
@@ -65,7 +66,7 @@ type adminEvent struct {
 func adminEvents(t *testing.T, pool *pgxpool.Pool, eventType string) []adminEvent {
 	t.Helper()
 	rows, err := pool.Query(t.Context(),
-		`SELECT subject_id, data FROM events WHERE type = $1 ORDER BY created_at`, eventType)
+		`SELECT target_id, data FROM audit_log WHERE action = $1 ORDER BY seq`, eventType)
 	if err != nil {
 		t.Fatalf("read %s events: %v", eventType, err)
 	}
@@ -99,7 +100,7 @@ func TestResolveGrantsSystemAdminToAListedVerifiedEmail(t *testing.T) {
 	if !isSystemAdmin(t, pool, user.ID) {
 		t.Fatal("listed email did not get system admin")
 	}
-	claimed := adminEvents(t, pool, events.SystemRoleClaimed)
+	claimed := adminEvents(t, pool, audit.SystemRoleClaimed)
 	want := map[string]string{
 		events.FieldEmail: adminEmail, events.FieldIssuer: testIssuerURL, events.FieldSubject: "admin",
 		events.FieldSource: events.SourceConfig, events.FieldRole: string(genDb.SystemRoleAdmin),
@@ -204,7 +205,7 @@ func TestResolveNeverReopensAClaimWhenTheClaimingUserIsDeleted(t *testing.T) {
 	if isSystemAdmin(t, pool, next.ID) {
 		t.Fatal("a deleted admin's address gave system admin to its new holder")
 	}
-	if claimed := adminEvents(t, pool, events.SystemRoleClaimed); len(claimed) != 1 {
+	if claimed := adminEvents(t, pool, audit.SystemRoleClaimed); len(claimed) != 1 {
 		t.Fatalf("%d claims, want only the first", len(claimed))
 	}
 }
@@ -221,7 +222,7 @@ func TestSyncSystemRolesRevokesARemovedEmailAndReopensItWhenReadded(t *testing.T
 	if isSystemAdmin(t, pool, user.ID) {
 		t.Fatal("removed email kept system admin")
 	}
-	revoked := adminEvents(t, pool, events.SystemRoleRevoked)
+	revoked := adminEvents(t, pool, audit.SystemRoleRevoked)
 	want := map[string]string{
 		events.FieldEmail: adminEmail, events.FieldIssuer: testIssuerURL, events.FieldSubject: "admin",
 		events.FieldSource: events.SourceConfig, events.FieldRole: string(genDb.SystemRoleAdmin),
@@ -266,7 +267,7 @@ func TestResolveConcurrentSignInsClaimOnce(t *testing.T) {
 			t.Fatalf("resolve %d: %v", i, err)
 		}
 	}
-	if claimed := adminEvents(t, pool, events.SystemRoleClaimed); len(claimed) != 1 {
+	if claimed := adminEvents(t, pool, audit.SystemRoleClaimed); len(claimed) != 1 {
 		t.Fatalf("%d claims, want 1", len(claimed))
 	}
 }
@@ -283,7 +284,7 @@ func TestResolveGivesAListedReaderSystemReadUnderClosedSignup(t *testing.T) {
 	if got := systemScopes(t, pool, reader.ID); got != genDb.ScopeRead {
 		t.Fatalf("reader system scopes = %q, want read", got)
 	}
-	claimed := adminEvents(t, pool, events.SystemRoleClaimed)
+	claimed := adminEvents(t, pool, audit.SystemRoleClaimed)
 	if len(claimed) != 1 || claimed[0].Subject != reader.ID ||
 		claimed[0].Data[events.FieldRole] != string(genDb.SystemRoleRead) {
 		t.Fatalf("claimed events = %+v, want one read claim for %s", claimed, reader.ID)

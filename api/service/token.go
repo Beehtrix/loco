@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/team-loco/loco/api/audit"
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
@@ -163,7 +164,7 @@ func (s *TokenServer) CreateToken(
 		if issueErr != nil {
 			return issueErr
 		}
-		return recordTokenEvent(lockedCtx, qtx, events.TokenCreated, targetEntity, req.GetName())
+		return recordTokenEvent(lockedCtx, qtx, audit.TokenCreated, targetEntity, &tokenData.ID, req.GetName())
 	})
 	if err != nil {
 		if accessDenied(err) {
@@ -308,6 +309,21 @@ func (s *TokenServer) RevokeToken(
 	}
 
 	if err := withTx(ctx, s.db, func(qtx *genDb.Queries) error {
+		revoked, lookupErr := qtx.GetAPITokenIDByNameAndEntity(ctx, genDb.GetAPITokenIDByNameAndEntityParams{
+			Name: req.GetName(), EntityType: targetEntity.Type, EntityID: targetEntity.ID,
+		})
+		if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
+			return fmt.Errorf("get token: %w", lookupErr)
+		}
+		var revokedID *uuid.UUID
+		if lookupErr == nil {
+			revokedID = &revoked
+		}
+		// Recorded first, so a token revoking itself is still named as the principal.
+		recordErr := recordTokenEvent(ctx, qtx, audit.TokenRevoked, targetEntity, revokedID, req.GetName())
+		if recordErr != nil {
+			return recordErr
+		}
 		if deleteErr := qtx.DeleteAPITokenByNameAndEntity(ctx, genDb.DeleteAPITokenByNameAndEntityParams{
 			Name:       req.GetName(),
 			EntityType: targetEntity.Type,
@@ -315,7 +331,7 @@ func (s *TokenServer) RevokeToken(
 		}); deleteErr != nil {
 			return fmt.Errorf("delete token: %w", deleteErr)
 		}
-		return recordTokenEvent(ctx, qtx, events.TokenRevoked, targetEntity, req.GetName())
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -477,11 +493,14 @@ func dbScopeToProto(s genDb.Scope) tokenv1.Scope {
 	}
 }
 
-// recordTokenEvent records a token lifecycle event; user-owned tokens record none.
-func recordTokenEvent(ctx context.Context, q genDb.Querier, eventType string, target genDb.Entity, name string) error {
-	ev := events.Event{
-		Type:        eventType,
-		SubjectType: events.SubjectToken,
+// recordTokenEvent records a token's creation or revocation in its owner's organization; a
+// user-owned token's belongs to the installation audit.
+func recordTokenEvent(
+	ctx context.Context, q genDb.Querier, eventType string, target genDb.Entity, tokenID *uuid.UUID, name string,
+) error {
+	action := audit.Action{
+		Name:   eventType,
+		Target: audit.Target{Type: events.SubjectToken, ID: tokenID, Name: name},
 		Data: map[string]any{
 			events.FieldName:       name,
 			events.FieldEntityType: string(target.Type),
@@ -490,14 +509,12 @@ func recordTokenEvent(ctx context.Context, q genDb.Querier, eventType string, ta
 	}
 	switch target.Type {
 	case genDb.EntityTypeOrganization:
-		ev.OrgID = new(target.ID)
+		action.OrgID = new(target.ID)
 	case genDb.EntityTypeWorkspace:
-		ev.WorkspaceID = new(target.ID)
+		action.WorkspaceID = new(target.ID)
 	case genDb.EntityTypeResource:
-		ev.ResourceID = new(target.ID)
-	case genDb.EntityTypeUser:
-		return nil
-	case genDb.EntityTypeSystem:
+		action.ResourceID = new(target.ID)
+	case genDb.EntityTypeUser, genDb.EntityTypeSystem:
 	}
-	return events.Record(ctx, q, ev)
+	return audit.Record(ctx, q, action)
 }
