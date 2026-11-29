@@ -178,6 +178,28 @@ func (q *Queries) DeleteInstallWebhooksExcept(ctx context.Context, urls []string
 	return result.RowsAffected(), nil
 }
 
+const deleteWebhookDeliveriesBefore = `-- name: DeleteWebhookDeliveriesBefore :execrows
+DELETE FROM webhook_deliveries
+WHERE id IN (
+    SELECT d.id FROM webhook_deliveries d
+    WHERE d.created_at < $1
+    LIMIT $2
+)
+`
+
+type DeleteWebhookDeliveriesBeforeParams struct {
+	Cutoff    time.Time `json:"cutoff"`
+	BatchSize int32     `json:"batchSize"`
+}
+
+func (q *Queries) DeleteWebhookDeliveriesBefore(ctx context.Context, arg DeleteWebhookDeliveriesBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWebhookDeliveriesBefore, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteWorkspaceWebhook = `-- name: DeleteWorkspaceWebhook :execrows
 DELETE FROM webhooks
 WHERE id = $1 AND kind = 'workspace' AND workspace_id = $2::uuid
@@ -376,10 +398,8 @@ func (q *Queries) ListInstallWebhookIDs(ctx context.Context) ([]ListInstallWebho
 
 const listWebhookDeliveries = `-- name: ListWebhookDeliveries :many
 SELECT d.id, d.status, d.attempts, d.next_attempt_at, d.last_error, d.created_at, d.delivered_at,
-       COALESCE(e.type, a.action)::text AS event_type, COALESCE(e.id, a.id)::uuid AS event_id
+       d.record_type AS event_type, d.record_id AS event_id
 FROM webhook_delivery_results d
-LEFT JOIN events e ON e.seq = d.event_seq
-LEFT JOIN audit_log a ON a.seq = d.audit_seq
 WHERE d.webhook_id = $1
   AND ($2::text = '' OR d.status = $2)
   AND (NOT $3::boolean OR d.failing)
