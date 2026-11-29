@@ -47,7 +47,8 @@ func authorizeVisible(
 			return fmt.Errorf("check %s access: %w", scope, visibleErr)
 		}
 	}
-	return rpcerr.New(connect.CodeNotFound, notFound)
+	// The refusal stays the cause, so the denied audit record names what was refused.
+	return connect.NewError(connect.CodeNotFound, notFound.Error()).WithCause(errors.Join(notFound, err))
 }
 
 // visibleScopes are the scopes that let a caller see an entity: read, or membership, which is

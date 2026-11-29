@@ -128,6 +128,8 @@ type Querier interface {
 	FailClusterBuilds(ctx context.Context, arg FailClusterBuildsParams) ([]FailClusterBuildsRow, error)
 	FinishBuild(ctx context.Context, arg FinishBuildParams) (FinishBuildRow, error)
 	FinishWebhookDelivery(ctx context.Context, arg FinishWebhookDeliveryParams) (int64, error)
+	// Counts a repeat on the principal's denied record of the same action and target from the last minute.
+	FoldDeniedAuditRecord(ctx context.Context, arg FoldDeniedAuditRecordParams) (int64, error)
 	GetAPIToken(ctx context.Context, tokenHash string) (GetAPITokenRow, error)
 	GetAPITokenIDByNameAndEntity(ctx context.Context, arg GetAPITokenIDByNameAndEntityParams) (uuid.UUID, error)
 	// The current name of an action's target, or '' when it has none or no longer exists.
@@ -304,6 +306,7 @@ type Querier interface {
 	LockClusterLifecycle(ctx context.Context, id uuid.UUID) (LockClusterLifecycleRow, error)
 	LockClusterRegistration(ctx context.Context, id uuid.UUID) (LockClusterRegistrationRow, error)
 	LockClusterSyncGeneration(ctx context.Context, id uuid.UUID) (int64, error)
+	LockDeniedAuditKey(ctx context.Context, arg LockDeniedAuditKeyParams) error
 	LockDeployment(ctx context.Context, id uuid.UUID) error
 	LockEnvironment(ctx context.Context, id uuid.UUID) (int64, error)
 	LockEnvironmentForUpdate(ctx context.Context, id uuid.UUID) (Environment, error)
