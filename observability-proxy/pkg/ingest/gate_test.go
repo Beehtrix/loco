@@ -534,6 +534,70 @@ func exportFor(t *testing.T, service *Service, cp *controlPlane, workspaceIDs ..
 	return response
 }
 
+// resourceLogs holds one log record of the placed workspace for each resource ID, an empty one naming none.
+func resourceLogs(resourceIDs ...string) plogotlp.ExportRequest {
+	logs := plog.NewLogs()
+	now := pcommon.NewTimestampFromTime(time.Now())
+	for _, resourceID := range resourceIDs {
+		resourceLogs := logs.ResourceLogs().AppendEmpty()
+		tagWorkspace(resourceLogs.Resource(), testWorkspaceID)
+		if resourceID != "" {
+			resourceLogs.Resource().Attributes().PutStr(resourceAttribute, resourceID)
+		}
+		resourceLogs.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().SetTimestamp(now)
+	}
+	return plogotlp.NewExportRequestFromLogs(logs)
+}
+
+func TestTenancyFilterDropsRecordsOfResourcesOutsideTheirWorkspace(t *testing.T) {
+	cp := newPlacedControlPlane(t)
+	const otherResource = "other-workspace-resource"
+	cp.Place(testOtherWorkspaceID, time.Now().Add(-testPlacedFor), time.Time{}, otherResource)
+	captured := &capturingConsumers{}
+	service := newGatedService(captured.consumers(t), cp)
+	admission, err := service.gate.Admit(t.Context(), cp.bearer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := resourceLogs(testResourceID, "deleted-resource", otherResource, "")
+	response, err := export(t.Context(), service, service.logsSignal(), admission, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := response.PartialSuccess().RejectedLogRecords(); got != 2 {
+		t.Fatalf("rejected log records = %d, want the deleted and the other workspace's resources' records", got)
+	}
+	if message := response.PartialSuccess().ErrorMessage(); !strings.Contains(message, string(rejectNoResource)+"=2") {
+		t.Fatalf("partial success message %q lacks %s=2", message, rejectNoResource)
+	}
+	if len(captured.logs) != 1 || captured.logs[0].LogRecordCount() != 2 {
+		t.Fatalf("stored %v, want the live resource's and the workspace's records", captured.logs)
+	}
+	counter := service.rejected.WithLabelValues(testClusterID, string(rejectNoResource))
+	if got := testutil.ToFloat64(counter); got != 2 {
+		t.Fatalf("%s{%s} = %v, want 2", rejectedRecordsMetric, rejectNoResource, got)
+	}
+}
+
+func TestRecordsMeetTheResourcesOfASnapshotYoungerThanThePlacementTTL(t *testing.T) {
+	cp := newPlacedControlPlane(t)
+	captured := &capturingConsumers{}
+	service := newGatedService(captured.consumers(t), cp)
+	admission, err := service.gate.Admit(t.Context(), cp.bearer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.Update(func(s *ingesttest.State) { s.ResourceWorkspaces = map[string]string{} })
+	service.gate.cfg.PlacementTTL = time.Nanosecond
+	response, err := export(t.Context(), service, service.logsSignal(), admission, resourceLogs(testResourceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := response.PartialSuccess().RejectedLogRecords(); got != 1 {
+		t.Fatalf("rejected log records = %d, want the record of the resource deleted after admission", got)
+	}
+}
+
 func TestPlacementCacheRefetchesOnceOnAMiss(t *testing.T) {
 	cp := newPlacedControlPlane(t)
 	captured := &capturingConsumers{}

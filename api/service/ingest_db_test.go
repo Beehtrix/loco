@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -326,6 +327,44 @@ func TestPlacementWindowsFollowPlacements(t *testing.T) {
 	requireCode(t, err, connect.CodePermissionDenied, "removed cluster")
 }
 
+func TestPlacementWindowsListTheResourcesOfPlacedWorkspaces(t *testing.T) {
+	t.Parallel()
+	f := newDeployFixture(t)
+	ctx := t.Context()
+	key := newIngestKey(t, testCurrentIngestKey)
+	client := ingestClient(newIngestServer(f, signingWith(key)))
+	request, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set("Authorization", "Bearer "+signedIngestToken(t, key, f.clusterID, time.Now()))
+	if _, err := f.deploy(ctx, staticSpec); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.ListPlacementWindows(request, recentWindows())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{f.resourceID.String(): f.workspaceID(t).String()}
+	if !maps.Equal(resp.GetResourceWorkspaces(), want) {
+		t.Fatalf("resource workspaces = %v, want %v", resp.GetResourceWorkspaces(), want)
+	}
+
+	if deleteErr := withTx(ctx, f.pool, func(qtx *genDb.Queries) error {
+		if removeErr := removeResourcePlacements(ctx, qtx, f.resourceID); removeErr != nil {
+			return removeErr
+		}
+		return qtx.DeleteResource(ctx, f.resourceID)
+	}); deleteErr != nil {
+		t.Fatal(deleteErr)
+	}
+	resp, err = client.ListPlacementWindows(request, recentWindows())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.GetWindows()) != 1 || len(resp.GetResourceWorkspaces()) != 0 {
+		t.Fatalf("after deleting the resource: windows %v, resources %v, want its closed window and no resources",
+			resp.GetWindows(), resp.GetResourceWorkspaces())
+	}
+}
+
 func TestIngestKeysUnavailableWhileTheSignerIs(t *testing.T) {
 	t.Parallel()
 	f := newDeployFixture(t)
@@ -467,7 +506,8 @@ VALUES ($1, $2, $3, $4, $5)`, uuid.New(), cluster, workspace, placed, removedAt)
 			window(second, now.Add(-50*time.Minute), now.Add(-20*time.Minute)),
 			window(second, now.Add(-10*time.Minute), open),
 		},
-		Retention: resp.GetRetention(),
+		Retention:          resp.GetRetention(),
+		ResourceWorkspaces: map[string]string{f.resourceID.String(): first.String()},
 	}
 	if !proto.Equal(resp, want) {
 		t.Fatalf("response = %v\nwant %v", resp, want)

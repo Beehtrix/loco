@@ -76,6 +76,8 @@ type window struct {
 type snapshot struct {
 	windows   []window
 	retention *ingestv1.Retention
+	// workspaces maps each resource of the placed workspaces to its workspace.
+	workspaces map[string]string
 }
 
 type clusterPlacements struct {
@@ -110,12 +112,11 @@ func (g *Gate) Admit(ctx context.Context, authorization string) (*Admission, err
 	if err != nil {
 		return nil, err
 	}
-	cluster := g.cluster(claims.ClusterID)
-	placements, err := cluster.load(ctx, g, token, g.cfg.PlacementTTL)
-	if err != nil {
+	admission := &Admission{gate: g, cluster: g.cluster(claims.ClusterID), token: token, ClusterID: claims.ClusterID}
+	if err := admission.refresh(ctx); err != nil {
 		return nil, err
 	}
-	return &Admission{gate: g, cluster: cluster, token: token, ClusterID: claims.ClusterID, placements: placements}, nil
+	return admission, nil
 }
 
 // AuthorizePurge admits a purge token from the API and refuses every other bearer token.
@@ -254,7 +255,7 @@ func (c *clusterPlacements) fetch(ctx context.Context, g *Gate, token string) er
 		}
 		windows = append(windows, entry)
 	}
-	c.snapshot = snapshot{windows: windows, retention: resp.GetRetention()}
+	c.snapshot = snapshot{windows: windows, retention: resp.GetRetention(), workspaces: resp.GetResourceWorkspaces()}
 	c.revoked = false
 	c.fetchedAt = time.Now()
 	return nil
@@ -280,16 +281,30 @@ const (
 	rejectOutsideOfWindow verdict = "outside_placement_window"
 	rejectTooLate         verdict = "older_than_max_lateness"
 	rejectPlatformTenant  verdict = "platform_scope_in_workspace"
+	rejectNoResource      verdict = "resource_not_found"
 )
 
-func (a *Admission) check(ctx context.Context, workspaceID string, at time.Time) (verdict, error) {
+// refresh reloads the cluster's snapshot once it is older than the placement TTL.
+func (a *Admission) refresh(ctx context.Context) error {
+	if a.controlPlane {
+		return nil
+	}
+	placements, err := a.cluster.load(ctx, a.gate, a.token, a.gate.cfg.PlacementTTL)
+	if err != nil {
+		return err
+	}
+	a.placements = placements
+	return nil
+}
+
+func (a *Admission) check(ctx context.Context, workspaceID, resourceID string, at time.Time) (verdict, error) {
 	if workspaceID == "" {
 		return accepted, nil
 	}
 	if at.Before(time.Now().Add(-a.gate.cfg.MaxRecordLateness)) {
 		return rejectTooLate, nil
 	}
-	result := a.match(workspaceID, at)
+	result := a.match(workspaceID, resourceID, at)
 	if result == accepted || a.refetched {
 		return result, nil
 	}
@@ -299,10 +314,10 @@ func (a *Admission) check(ctx context.Context, workspaceID string, at time.Time)
 		return accepted, err
 	}
 	a.placements = placements
-	return a.match(workspaceID, at), nil
+	return a.match(workspaceID, resourceID, at), nil
 }
 
-func (a *Admission) match(workspaceID string, at time.Time) verdict {
+func (a *Admission) match(workspaceID, resourceID string, at time.Time) verdict {
 	skew := a.gate.cfg.ClockSkew
 	result := rejectNotPlaced
 	for _, w := range a.placements.windows {
@@ -315,6 +330,9 @@ func (a *Admission) match(workspaceID string, at time.Time) verdict {
 		}
 		if !w.removedAt.IsZero() && !at.Before(w.removedAt.Add(skew)) {
 			continue
+		}
+		if resourceID != "" && a.placements.workspaces[resourceID] != workspaceID {
+			return rejectNoResource
 		}
 		return accepted
 	}
