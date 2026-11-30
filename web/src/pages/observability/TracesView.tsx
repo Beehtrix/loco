@@ -4,7 +4,7 @@ import { listTraces } from "@gen/loco/observability/v1/observability-Observabili
 import { TraceOrder, TraceStatus, type TraceSummary } from "@gen/loco/observability/v1/observability_pb";
 import { useCallback, useState, type ReactNode } from "react";
 import { functionalUpdate } from "@tanstack/react-table";
-import { RefreshCwIcon, ZoomOutIcon } from "lucide-react";
+import { ZoomOutIcon } from "lucide-react";
 import { parseAsString, parseAsStringLiteral, useQueryStates } from "nuqs";
 
 import { Button } from "@/components/design/Button";
@@ -95,12 +95,14 @@ function TraceSession({
 		tokens,
 		text,
 		setQuery,
+		refreshedAt,
 	} = useObs();
 	const [params, setParams] = useQueryStates(TRACES_PARAMS);
 	const resetPage = useCallback(() => {
 		void setParams({ page: null }, { history: "replace" });
 	}, [setParams]);
-	const [frozenEnd, setFrozenEnd] = useState(Date.now);
+	const [openedAt] = useState(Date.now);
+	const frozenEnd = Math.max(openedAt, refreshedAt);
 	const bounds = resolveWindow(range, frozenEnd);
 	const scopeReady = scopedResourceIds === null || scopedResourceIds.length > 0;
 	const runnable = canRun({ workspaceId, environmentId, installation });
@@ -224,27 +226,7 @@ function TraceSession({
 		});
 	};
 
-	const header = (
-		<ViewHeader
-			actions={
-				<Button
-					variant="outline"
-					size="icon"
-					className="size-8"
-					aria-label="Refresh"
-					title="Refresh"
-					disabled={browse.isFetching}
-					onClick={() => {
-						setFrozenEnd(Date.now());
-						void setParams({ page: null }, { history: "replace" });
-						if (detail.isEnabled) void detail.refetch();
-					}}
-				>
-					<RefreshCwIcon className={cn(browse.isFetching && "animate-spin motion-reduce:animate-none")} />
-				</Button>
-			}
-		/>
-	);
+	const header = <ViewHeader />;
 
 	if (!loading && listed.error !== null && isUnimplemented(listed.error)) {
 		return (

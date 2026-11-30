@@ -1,7 +1,7 @@
 import { TimeZoneControl } from "@/components/design/TimeZoneControl";
 import { timeZoneLabel } from "@/lib/time";
 import { useTimePreferences } from "@/lib/use-time-preferences";
-import { useId, useState } from "react";
+import { useId, useState, type ComponentProps } from "react";
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, PauseIcon, PlayIcon } from "lucide-react";
 
 import { DateTimePicker } from "@/components/design/DateTimePicker";
@@ -28,9 +28,10 @@ import {
 
 import { useObs } from "./context";
 
-export function TimePicker() {
+/** The shared time range picker; `live` puts a live toggle in its menu, and picking a range in the menu leaves live. */
+export function TimePicker({ live }: { live?: ComponentProps<typeof LiveButton> | undefined }) {
 	const { range, setRange, maxMs } = useObs();
-	return <TimeRangePicker range={range} setRange={setRange} maxMs={maxMs} />;
+	return <TimeRangePicker range={range} setRange={setRange} maxMs={maxMs} live={live} />;
 }
 
 /** The time range popover: presets, a typed span and a custom range; `presets` overrides the spans within `maxMs`. */
@@ -39,11 +40,13 @@ export function TimeRangePicker({
 	setRange,
 	maxMs,
 	presets,
+	live,
 }: {
 	range: TimeWindow;
 	setRange: (window: TimeWindow) => void;
 	maxMs: number;
 	presets?: readonly number[] | undefined;
+	live?: ComponentProps<typeof LiveButton> | undefined;
 }) {
 	const pref = useTimePreferences();
 	const [openedAt] = useState(Date.now);
@@ -67,9 +70,13 @@ export function TimeRangePicker({
 		}
 		setOpen(next);
 	};
-	const pick = (spanMs: number) => {
-		setRange({ kind: "relative", spanMs });
+	const choose = (next: TimeWindow) => {
+		if (live?.on) live.onToggle();
+		setRange(next);
 		setOpen(false);
+	};
+	const pick = (spanMs: number) => {
+		choose({ kind: "relative", spanMs });
 	};
 	const applyText = () => {
 		const span = parseSpan(text);
@@ -92,8 +99,7 @@ export function TimeRangePicker({
 			setCustomError(customRangeMessage(problem, maxMs));
 			return;
 		}
-		setRange({ kind: "absolute", from: start, to: end });
-		setOpen(false);
+		choose({ kind: "absolute", from: start, to: end });
 	};
 
 	return (
@@ -110,8 +116,18 @@ export function TimeRangePicker({
 				<ChevronLeftIcon className="size-3.5" />
 			</button>
 			<Popover open={open} onOpenChange={onOpenChange}>
-				<PopoverTrigger className="flex items-center gap-[7px] border-x border-line2 px-2.5 text-[13px] whitespace-nowrap hover:bg-panel focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset aria-expanded:bg-panel">
-					<ClockIcon className="size-3.5 text-fg3" />
+				<PopoverTrigger
+					data-time-range-picker
+					className="flex items-center gap-[7px] border-x border-line2 px-2.5 text-[13px] whitespace-nowrap hover:bg-panel focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset aria-expanded:bg-panel"
+				>
+					{live?.on ? (
+						<span className="flex items-center gap-1.5 text-ok-fg">
+							<span className="size-1.5 rounded-full bg-current" />
+							Live
+						</span>
+					) : (
+						<ClockIcon className="size-3.5 text-fg3" />
+					)}
 					{windowLabel(range, pref)}
 					<span className="font-mono text-[11px] text-fg3">
 						{timeZoneLabel(resolveWindow(range, openedAt).to, pref)}
@@ -119,6 +135,7 @@ export function TimeRangePicker({
 					<ChevronDownIcon className="size-3.5 text-fg3" />
 				</PopoverTrigger>
 				<PopoverContent align="end" aria-label="Time range" className="w-[340px] gap-2.5 p-3">
+					{live !== undefined && <LiveButton {...live} className="w-full justify-start" />}
 					<Input
 						autoFocus
 						value={text}
@@ -250,16 +267,19 @@ export function LiveButton({
 	disabled = false,
 	pending = false,
 	title,
+	className,
 }: {
 	on: boolean;
 	onToggle: () => void;
 	disabled?: boolean;
 	pending?: boolean;
 	title: string;
+	className?: string;
 }) {
 	return (
 		<ToggleChip
 			variant="button"
+			className={className}
 			data-live-button
 			pressed={on}
 			aria-busy={pending}

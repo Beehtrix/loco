@@ -24,7 +24,6 @@ import { SearchInput } from "@/components/design/SearchInput";
 import { ToggleChip } from "@/components/design/ToggleChip";
 import { metricsQueryOptions } from "@/hooks/useQueryMetrics";
 import { useHeldError } from "@/hooks/useHeldError";
-import { useNow } from "@/hooks/useNow";
 import { aroundWindow, resolveWindow, stepSeconds, windowSpan } from "@/lib/obs-time";
 import { msToTimestamp } from "@/lib/time";
 import { formatCpu, formatMemory, BYTES_PER_MI, MILLI_PER_CORE } from "@/lib/quantity";
@@ -32,7 +31,7 @@ import { formatPercent } from "@/lib/compute-chart";
 import { TRAFFIC_METRICS, trafficValue } from "@/lib/traffic";
 import { getErrorMessage } from "@/lib/error-handler";
 import { SpecDialogContent } from "@/pages/resource/SpecDialog";
-import { useObs } from "./context";
+import { useObs, useObsNow } from "./context";
 import { NoTelemetry } from "./NoTelemetry";
 import { ViewHeader } from "./ViewHeader";
 import { type ChartMarker, type ChartSeries, type PinAction } from "./MetricChart";
@@ -129,8 +128,8 @@ export function MetricsView() {
 	const [path, setPath] = useState("");
 	const [pathInput, setPathInput] = useState("");
 	const [deploymentId, setDeploymentId] = useState<string | null>(null);
-	const now = useNow(REFRESH_MS);
-	const { from, to } = resolveWindow(range, now.getTime());
+	const now = useObsNow(REFRESH_MS);
+	const { from, to } = resolveWindow(range, now);
 	const spanMs = windowSpan(range);
 	const endMs = range.kind === "absolute" ? range.to : undefined;
 	const slugs = tokens.filter((t) => t.key === "resource" && !t.neg).map((t) => unquoteValue(t.value));
@@ -308,7 +307,7 @@ export function MetricsView() {
 				icon: <ScrollTextIcon />,
 				label: "View logs",
 				run: () => {
-					goTo("logs", { range: aroundWindow(t, now.getTime()), focusTs: t });
+					goTo("logs", { range: aroundWindow(t, now), focusTs: t });
 				},
 			},
 		];

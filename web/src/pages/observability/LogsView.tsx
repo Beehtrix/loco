@@ -15,7 +15,6 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/design/Sheet";
 import { Skeleton } from "@/components/design/Skeleton";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { useHeldWhileClosed } from "@/hooks/useHeldWhileClosed";
-import { useNow } from "@/hooks/useNow";
 import { useHeldError } from "@/hooks/useHeldError";
 import { useLogBuckets } from "@/hooks/useLogBuckets";
 import { useQueryLogs } from "@/hooks/useQueryLogs";
@@ -29,7 +28,7 @@ import { DEFAULT_SPAN_MS, msParser, windowLabel, windowSpan } from "@/lib/obs-ti
 import { cn } from "@/lib/utils";
 
 import { columnsParser, SYSTEM_COLUMNS, widthsParser, type ColumnKey } from "./columns";
-import { useObs } from "./context";
+import { useObs, useObsNow } from "./context";
 import { fmtTs, LEVEL_LABEL } from "./format";
 import { LogDetail } from "./LogDetail";
 import { cancelLogResume, completeLogResume, logPlaybackForKey, type LogPlayback } from "./log-playback";
@@ -50,7 +49,6 @@ import { QueryBar, QueryErrorLine } from "./QueryBar";
 import { logVolume } from "./log-volume";
 import { CLUSTER_ATTRIBUTE, toRows, visibleLogRows, type LogRow } from "./rows";
 import { PAGE_SIZES, VOLUME_BARS_HEIGHT, VolumeBars, type VolumeBucket } from "./shared";
-import { LiveButton } from "./Toolbar";
 import { ViewHeader } from "./ViewHeader";
 import { InlineCode } from "@/components/design/InlineCode";
 
@@ -122,6 +120,7 @@ export function LogsView() {
 		tokens,
 		text,
 		setQuery,
+		refreshedAt,
 	} = useObs();
 	const [params, setParams] = useQueryStates(installation ? SYSTEM_LOGS_PARAMS : LOGS_PARAMS, { history: "replace" });
 	const { workspace } = useWorkspace(orgId, workspaceId);
@@ -143,6 +142,7 @@ export function LogsView() {
 		backend.impossible,
 		range,
 		anchor,
+		refreshedAt,
 	]);
 	const [prevKey, setPrevKey] = useState(queryKey);
 	const cursor = history.current.cursor;
@@ -166,8 +166,7 @@ export function LogsView() {
 	if (currentPlayback !== playback) setPlayback(currentPlayback);
 	const canTail = anchor === null && range.kind === "relative";
 	const tail = playback.on && canTail;
-	const now = useNow(tail ? TAIL_TICK_MS : IDLE_TICK_MS);
-	const nowMs = now.getTime();
+	const nowMs = useObsNow(tail ? TAIL_TICK_MS : IDLE_TICK_MS);
 	if (prevKey !== queryKey) {
 		setPrevKey(queryKey);
 		setHistory(createLogHistory());
@@ -255,6 +254,7 @@ export function LogsView() {
 			backend.impossible,
 			range,
 			null,
+			refreshedAt,
 		]);
 		const pending = { from: playbackKey, to: JSON.stringify([latestKey, "", LogOrder.NEWEST_FIRST]) };
 		setHistory(createLogHistory());
@@ -419,21 +419,20 @@ export function LogsView() {
 	};
 	const header = (
 		<ViewHeader
+			live={{
+				on: tail,
+				pending: playback.pending !== null,
+				disabled: (canTail && cursor !== "") || backend.impossible,
+				title: tail ? "Pause live tail" : "Stream new logs as they arrive",
+				onToggle: handleToggleTail,
+			}}
+			refreshDisabled={backend.impossible || playback.pending !== null}
 			actions={
-				<>
-					{away && (
-						<Button variant="ghost" onClick={returnToLatest}>
-							Return to latest
-						</Button>
-					)}
-					<LiveButton
-						on={tail}
-						pending={playback.pending !== null}
-						disabled={(canTail && cursor !== "") || backend.impossible}
-						title={tail ? "Pause live tail" : "Stream new logs as they arrive"}
-						onToggle={handleToggleTail}
-					/>
-				</>
+				away && (
+					<Button variant="ghost" onClick={returnToLatest}>
+						Return to latest
+					</Button>
+				)
 			}
 		/>
 	);

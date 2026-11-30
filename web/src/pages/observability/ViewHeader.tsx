@@ -1,11 +1,14 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
+import { RefreshCwIcon } from "lucide-react";
 
+import { Button } from "@/components/design/Button";
 import { PageHeader } from "@/components/design/Page";
 import { PageTitle } from "@/components/PageTitle";
 import type { ObservabilityView } from "@/lib/routes";
+import { cn } from "@/lib/utils";
 
 import { useObs } from "./context";
-import { TimePicker } from "./Toolbar";
+import { TimePicker, type LiveButton } from "./Toolbar";
 
 export function viewTitle(view: ObservabilityView): string {
 	switch (view) {
@@ -20,8 +23,16 @@ export function viewTitle(view: ObservabilityView): string {
 	}
 }
 
-export function ViewHeader({ actions }: { actions?: ReactNode }) {
-	const { view } = useObs();
+export function ViewHeader({
+	actions,
+	live,
+	refreshDisabled = false,
+}: {
+	actions?: ReactNode;
+	live?: ComponentProps<typeof LiveButton> | undefined;
+	refreshDisabled?: boolean;
+}) {
+	const { view, refreshing, refresh } = useObs();
 	return (
 		<>
 			<PageTitle title={viewTitle(view)} />
@@ -29,7 +40,20 @@ export function ViewHeader({ actions }: { actions?: ReactNode }) {
 				title={viewTitle(view)}
 				actions={
 					<div className="flex flex-wrap items-center gap-2">
-						<TimePicker />
+						<TimePicker live={live} />
+						{view !== "events" && (
+							<Button
+								variant="outline"
+								size="icon"
+								className="size-8"
+								aria-label="Refresh"
+								title="Refresh"
+								disabled={refreshing || refreshDisabled}
+								onClick={refresh}
+							>
+								<RefreshCwIcon className={cn(refreshing && "animate-spin motion-reduce:animate-none")} />
+							</Button>
+						)}
 						{actions}
 					</div>
 				}
