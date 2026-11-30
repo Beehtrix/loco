@@ -32,6 +32,11 @@ with session(out) as browser:
         route.continue_()
 
     context.route("**/loco.resource.v1.ResourceService/UpdateResource", record_update)
+    names_requests = []
+    context.route(
+        "**/loco.resource.v1.ResourceService/ListWorkspaceResources",
+        lambda route: names_requests.append(route),
+    )
     page.goto(base + "?env=production&tab=settings")
     general = page.locator("#set-general")
     name_input = general.get_by_role("textbox", name="Name", exact=True)
@@ -39,6 +44,11 @@ with session(out) as browser:
 
     save = page.get_by_role("button", name="Save", exact=True)
     name_input.fill("TAKEN NAME")
+    expect(save).to_be_disabled()
+    context.unroute("**/loco.resource.v1.ResourceService/ListWorkspaceResources")
+    for request in names_requests:
+        request.continue_()
+    expect(save).to_be_enabled()
     save.click()
     expect(
         general.get_by_text("TAKEN NAME already exists in this workspace", exact=True)
