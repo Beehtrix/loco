@@ -3,6 +3,7 @@ import { ValueSchema, type Timestamp, type Value } from "@bufbuild/protobuf/wkt"
 import type { AuditRecord } from "@gen/loco/audit/v1/audit_pb";
 
 import { eventTypesQuery } from "@/lib/audit-query";
+import { formatShortId } from "@/lib/utils";
 import { hasBoolean } from "@/pages/observability/query";
 import { DAY_MS, formatIsoDate, formatWeekdayDate, previousDay, type TimePreferences, tsMs } from "@/lib/time";
 import {
@@ -64,7 +65,7 @@ export function dayLabel(ms: number, nowMs: number, pref: TimePreferences): stri
 
 export const ACTOR_KINDS: Record<string, string> = {
 	user: "Person",
-	system: "Loco",
+	system: "Loco System",
 	agent: "Cluster agent",
 };
 
@@ -150,13 +151,13 @@ export interface AuditRow {
 	outcome: Outcome | null;
 	/** The organization name, or "Installation" for an event that belongs to none. */
 	org: string;
-	where: string;
+	workspace: string;
 	resource: string;
 	environment: string;
 }
 
 function orgLabel(event: AuditEntry, names: ReadonlyMap<string, string>): string {
-	return event.orgName || (names.get(event.orgId) ?? event.orgId.slice(-8));
+	return event.orgName || (names.get(event.orgId) ?? formatShortId(event.orgId));
 }
 
 /** `names` maps the organization, workspace, resource and environment IDs the caller can read to their names. */
@@ -167,19 +168,20 @@ export function auditRow(
 ): AuditRow {
 	// A deleted resource has no live name; an event about it records the name it had.
 	const name = (id: string) =>
-		names.get(id) ?? (event.subjectId === id ? dataText(event.data, "name") : undefined) ?? id.slice(0, 8);
-	const workspace = event.workspaceId === "" ? (event.orgId === "" ? "" : "Organization") : name(event.workspaceId);
+		names.get(id) ?? (event.subjectId === id ? dataText(event.data, "name") : undefined) ?? formatShortId(id);
+	const workspace = event.workspaceId === "" ? "" : name(event.workspaceId);
 	const resource = event.resourceId === "" ? "" : name(event.resourceId);
+	const detail = auditDetail(event, users) ?? "";
 	return {
 		event,
 		ms: tsMs(event.createdAt),
 		actor: auditActor(event),
 		label: auditLabel(event.type, event.data),
-		detail: auditDetail(event, users) ?? "",
+		detail: detail === "" ? (event.record.target?.name ?? "") : detail,
 		credential: credentialText(event.record),
 		outcome: outcomeMark(event.record),
 		org: event.orgId === "" ? "Installation" : orgLabel(event, names),
-		where: resource === "" ? workspace : `${workspace} / ${resource}`,
+		workspace,
 		resource,
 		environment: event.environmentId === "" ? "" : name(event.environmentId),
 	};
