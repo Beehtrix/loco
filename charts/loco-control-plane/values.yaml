@@ -530,6 +530,15 @@ clickhouse:
         password_secret_name: loco-clickhouse-ingest
         grants:
           - "GRANT INSERT, SHOW COLUMNS ON loco_obs.*"
+          # the tables observability-proxy/pkg/ingest/purge.go deletes from
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_logs"
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_traces"
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_traces_trace_id_ts"
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_metrics_gauge"
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_metrics_sum"
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_metrics_histogram"
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_metrics_exponential_histogram"
+          - "GRANT ALTER UPDATE, ALTER DELETE ON loco_obs.otel_metrics_summary"
         profile: loco_ingest
       - name: loco_reader
         password_secret_name: loco-clickhouse-reader

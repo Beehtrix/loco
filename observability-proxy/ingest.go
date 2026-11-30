@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync/atomic"
 
+	"connectrpc.com/connect/v2"
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/prometheus/client_golang/prometheus"
@@ -17,24 +18,32 @@ import (
 	"go.uber.org/zap/zapcore"
 	"google.golang.org/grpc"
 
+	"github.com/team-loco/loco/gen/go/loco/telemetry/v1/telemetryv1connect"
 	"github.com/team-loco/loco/internal/clickhouse/migrationlock"
 	"github.com/team-loco/loco/internal/clickhouse/migrations"
 	"github.com/team-loco/loco/observability-proxy/pkg/config"
 	"github.com/team-loco/loco/observability-proxy/pkg/ingest"
 )
 
-const ingestProbeConns = 1
+const (
+	ingestProbeConns = 1
+	purgeConns       = 2
+)
 
 var errIngestStarting = errors.New("ingest waiting for the clickhouse schema")
 
-// ingestServer migrates the ClickHouse schema, then writes the OTLP telemetry it receives.
+// ingestServer migrates the ClickHouse schema, then writes the OTLP telemetry it receives and
+// purges the telemetry the API asks it to.
 type ingestServer struct {
-	probe   driver.Conn
-	lock    *migrationlock.Lock
-	writer  *ingest.Writer
-	grpc    *grpc.Server
-	http    *http.Server
-	started atomic.Bool
+	probe driver.Conn
+	// purgeConn runs purges apart from probe, so readiness never waits behind a purge.
+	purgeConn driver.Conn
+	lock      *migrationlock.Lock
+	writer    *ingest.Writer
+	grpc      *grpc.Server
+	http      *http.Server
+	purge     *connect.Server
+	started   atomic.Bool
 }
 
 func newIngestServer(
@@ -43,8 +52,13 @@ func newIngestServer(
 	proxyVersion string,
 	registerer prometheus.Registerer,
 ) (*ingestServer, error) {
-	probe, err := openProbe(cfg)
+	probe, err := openConn(cfg, ingestProbeConns)
 	if err != nil {
+		return nil, err
+	}
+	purgeConn, err := openConn(cfg, purgeConns)
+	if err != nil {
+		closeConn(probe)
 		return nil, err
 	}
 	encoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
@@ -52,7 +66,8 @@ func newIngestServer(
 	logger := zap.New(core)
 	writer, err := ingest.NewWriter(context.Background(), cfg.Ingest(proxyVersion), logger)
 	if err != nil {
-		closeProbe(probe)
+		closeConn(probe)
+		closeConn(purgeConn)
 		return nil, err
 	}
 	gate := ingest.NewGate(cfg.IngestGate())
@@ -61,21 +76,36 @@ func newIngestServer(
 		Handler:           service.Handler(),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
-	return &ingestServer{probe: probe, lock: lock, writer: writer, grpc: service.GRPCServer(), http: server}, nil
+	return &ingestServer{
+		probe:     probe,
+		purgeConn: purgeConn,
+		lock:      lock,
+		writer:    writer,
+		grpc:      service.GRPCServer(),
+		http:      server,
+		purge:     newPurgeServer(gate, purgeConn, cfg.ClickHouseDB),
+	}, nil
 }
 
-func openProbe(cfg *config.Config) (driver.Conn, error) {
+// newPurgeServer serves TelemetryService.Purge, authorized by a purge token.
+func newPurgeServer(gate *ingest.Gate, conn driver.Conn, database string) *connect.Server {
+	server := connect.NewServer(ingest.PurgeAuthInterceptor(gate))
+	telemetryv1connect.RegisterTelemetryServiceHandler(server, ingest.NewPurgeService(conn, database))
+	return server
+}
+
+func openConn(cfg *config.Config, maxConns int) (driver.Conn, error) {
 	opts, err := clickhouse.ParseDSN(cfg.ClickHouseIngestURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse clickhouse ingest DSN: %w", err)
 	}
 	opts.Auth.Database = cfg.ClickHouseDB
-	opts.MaxOpenConns = ingestProbeConns
-	probe, err := clickhouse.Open(opts)
+	opts.MaxOpenConns = maxConns
+	conn, err := clickhouse.Open(opts)
 	if err != nil {
 		return nil, fmt.Errorf("connect to clickhouse for ingest: %w", err)
 	}
-	return probe, nil
+	return conn, nil
 }
 
 // start applies the schema migrations under the migration lock, so one replica of a rollout
@@ -134,11 +164,12 @@ func (s *ingestServer) shutdown(ctx context.Context) error {
 }
 
 func (s *ingestServer) close() {
-	closeProbe(s.probe)
+	closeConn(s.probe)
+	closeConn(s.purgeConn)
 }
 
-func closeProbe(probe driver.Conn) {
-	if err := probe.Close(); err != nil {
+func closeConn(conn driver.Conn) {
+	if err := conn.Close(); err != nil {
 		slog.Error("failed to close clickhouse connection", "error", err)
 	}
 }
