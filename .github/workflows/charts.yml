@@ -21,12 +21,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/pr-base
+        id: base
+        if: github.event_name == 'pull_request'
+
       - uses: ./.github/actions/setup-tools
-      - name: Lint the charts changed since the event base, or every chart for a release, with ct
+      - name: Lint the charts changed since the comparison base, or every chart for a release, with ct
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ steps.base.outputs.sha || github.event.before }}
         run: |
           if [ -z "$BASE" ]; then
             mise run lint:charts --all

@@ -222,7 +222,7 @@ printf '%s/%s\n' "$OPERATOR_TEST_TOOLS" "$2"
 
 // Execute the lint step against a repository whose target branch advances after
 // the event, as it can while a ready-for-review run waits for a runner.
-func TestChartLintKeepsEventBase(t *testing.T) {
+func TestChartLintKeepsComparisonBase(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {
 			Steps []struct {
@@ -236,7 +236,7 @@ func TestChartLintKeepsEventBase(t *testing.T) {
 		if !strings.Contains(step.Run, "mise run lint:charts") {
 			continue
 		}
-		require.Equal(t, "${{ github.event.pull_request.base.sha || github.event.before }}", step.Env["BASE"])
+		require.Equal(t, "${{ steps.base.outputs.sha || github.event.before }}", step.Env["BASE"])
 		r := newRepo(t)
 		const chart = "charts/example/Chart.yaml"
 		base := r.write(chart, "apiVersion: v2\nname: example\nversion: 0.1.0\n")
@@ -384,4 +384,47 @@ func TestToolCacheFollowsJobSelection(t *testing.T) {
 	}
 	assert.NotEqual(t, results["go"], results["go,bun,uv,python,yq,github:project-zot/zot"])
 	assert.NotEqual(t, results["go"], results["go,helm"])
+}
+
+func TestPRBaseAfterRestack(t *testing.T) {
+	t.Parallel()
+	var action struct {
+		Runs struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"runs"`
+	}
+	readYAML(t, "../../.github/actions/pr-base/action.yml", &action)
+	require.Len(t, action.Runs.Steps, 1)
+
+	remote := newRepo(t)
+	root := remote.git("rev-parse", "HEAD")
+	remote.git("checkout", "-q", "-b", "stack/topic")
+	remote.write("api/base.go", "old base")
+	remote.git("reset", "--hard", root)
+	base := remote.write("api/base.go", "restacked base")
+	remote.git("checkout", "-q", "-b", "feature")
+	head := remote.write("api/feature.go", "PR change")
+	remote.git("checkout", "stack/topic")
+	remote.write("api/base-only.go", "base advanced after the PR head")
+	remote.git("reflog", "expire", "--expire=now", "--all")
+	remote.git("gc", "--prune=now")
+
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	remote.git("clone", "--no-local", remote.dir, checkout)
+
+	output := filepath.Join(t.TempDir(), "output")
+	cmd := exec.CommandContext(t.Context(), "bash", "-euo", "pipefail", "-c", action.Runs.Steps[0].Run)
+	cmd.Dir = checkout
+	cmd.Env = append(os.Environ(), "BASE_REF=stack/topic", "HEAD_SHA="+head, "GITHUB_OUTPUT="+output)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	data, err := os.ReadFile(output)
+	require.NoError(t, err)
+	require.Equal(t, "sha="+base+"\n", string(data))
+
+	files, err := changedFiles(t.Context(), checkout, pullRequestEvent, "origin/stack/topic", head)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"api/feature.go"}, files)
 }
