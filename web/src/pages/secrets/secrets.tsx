@@ -1,4 +1,5 @@
-import type { Secret } from "@gen/loco/secret/v1/secret_pb";
+import { ResourceType } from "@gen/loco/resource/v1/resource_pb";
+import type { Secret, SecretUser } from "@gen/loco/secret/v1/secret_pb";
 import type { ReactNode } from "react";
 
 import { InlineCodeList, withCode } from "@/components/design/InlineCode";
@@ -17,15 +18,27 @@ export function secretNameProblem(name: string, taken: boolean, env: string): Re
 }
 
 /** The note under the value of a secret being created or updated. */
-export function secretHint(name: string, users: string[], updating: boolean): ReactNode {
+export function secretHint(name: string, users: SecretUser[], updating: boolean): ReactNode {
 	if (!updating)
 		return withCode`Refer to it from a resource’s variables as ${referenceOf("secrets", name === "" ? "NAME" : name)}.`;
 	if (users.length === 0) return "No resource refers to it yet.";
-	const one = users.length === 1;
+	const services = users.filter((user) => user.resourceType !== ResourceType.CRON).map((user) => user.resourceSlug);
+	const crons = users.filter((user) => user.resourceType === ResourceType.CRON).map((user) => user.resourceSlug);
 	return (
 		<>
-			<InlineCodeList names={users} /> {one ? "gets" : "get"} the new value on {one ? "its" : "their"} next deploy or
-			restart.
+			{gets(services, "deploy or restart")}
+			{services.length > 0 && crons.length > 0 && " "}
+			{gets(crons, "run after a deploy, settings change, Run now, pause or resume")}
+		</>
+	);
+}
+
+function gets(names: string[], when: string): ReactNode {
+	if (names.length === 0) return null;
+	const one = names.length === 1;
+	return (
+		<>
+			<InlineCodeList names={names} /> {one ? "gets" : "get"} the new value on {one ? "its" : "their"} next {when}.
 		</>
 	);
 }
