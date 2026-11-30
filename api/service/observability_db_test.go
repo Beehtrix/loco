@@ -13,6 +13,7 @@ import (
 	"github.com/team-loco/loco/api/authz"
 	"github.com/team-loco/loco/api/db/dbtest"
 	genDb "github.com/team-loco/loco/api/gen/db"
+	"github.com/team-loco/loco/api/limits"
 	observabilityv1 "github.com/team-loco/loco/gen/go/loco/observability/v1"
 	resourcev1 "github.com/team-loco/loco/gen/go/loco/resource/v1"
 	chClient "github.com/team-loco/loco/internal/clickhouse"
@@ -291,3 +292,100 @@ func TestRequestMetricsAuthorizesTheNamedResource(t *testing.T) {
 }
 
 const testEnvironmentIDForRequestMetrics = "66666666-7777-8888-9999-000000000000"
+
+// retentionRead reads one signal from start to end.
+type retentionRead func(ctx context.Context, workspace string, start, end time.Time) error
+
+func TestObservabilityReadsStartNoEarlierThanTheSignalsRetention(t *testing.T) {
+	t.Parallel()
+	f := newObservabilityFixture(t)
+	cfg := observabilityTestConfig
+	cfg.CountLimits = limits.Defaults()
+	cfg.CountLimits.LogRetentionDays, cfg.CountLimits.TraceRetentionDays, cfg.CountLimits.MetricRetentionDays = 1, 2, 3
+	cfg.SystemRetentionDays = 4
+	client := observabilityTestClient(
+		t, NewObservabilityServer(unreachableClickHouse(t), f.authorizer, f.queries, cfg), f.callers,
+	)
+	reads := []struct {
+		name string
+		days int32
+		read retentionRead
+	}{
+		{"logs", 1, func(ctx context.Context, workspace string, start, end time.Time) error {
+			_, err := client.QueryLogs(ctx, &observabilityv1.QueryLogsRequest{
+				WorkspaceId: scopeWorkspace(workspace), Installation: scopeInstallation(workspace),
+				StartTime: timestamppb.New(start), EndTime: timestamppb.New(end),
+			})
+			return err
+		}},
+		{"log buckets", 1, func(ctx context.Context, workspace string, start, end time.Time) error {
+			_, err := client.QueryLogBuckets(ctx, &observabilityv1.QueryLogBucketsRequest{
+				WorkspaceId: scopeWorkspace(workspace), Installation: scopeInstallation(workspace),
+				StartTime: timestamppb.New(start), EndTime: timestamppb.New(end),
+				IntervalSeconds: 3600, GroupBy: observabilityv1.LogBucketGroup_LOG_BUCKET_GROUP_LEVEL,
+			})
+			return err
+		}},
+		{"traces", 2, func(ctx context.Context, workspace string, start, end time.Time) error {
+			_, err := client.ListTraces(ctx, &observabilityv1.ListTracesRequest{
+				Scope: traceScope(workspace, nil), StartTime: timestamppb.New(start), EndTime: timestamppb.New(end),
+			})
+			return err
+		}},
+		{"trace buckets", 2, func(ctx context.Context, workspace string, start, end time.Time) error {
+			_, err := client.QueryTraceBuckets(ctx, &observabilityv1.QueryTraceBucketsRequest{
+				Scope:     traceScope(workspace, nil),
+				StartTime: timestamppb.New(start), EndTime: timestamppb.New(end), IntervalSeconds: 3600,
+			})
+			return err
+		}},
+		{"metrics", 3, func(ctx context.Context, workspace string, start, end time.Time) error {
+			_, err := client.QueryMetrics(ctx, &observabilityv1.QueryMetricsRequest{
+				WorkspaceId: scopeWorkspace(workspace), Installation: scopeInstallation(workspace),
+				StartTime: timestamppb.New(start), EndTime: timestamppb.New(end),
+				MetricName: "http.server.requests", IntervalSeconds: 3600, Aggregation: "sum",
+			})
+			return err
+		}},
+		{"request metrics", 3, func(ctx context.Context, _ string, start, end time.Time) error {
+			_, err := client.QueryRequestMetrics(ctx, &observabilityv1.QueryRequestMetricsRequest{
+				WorkspaceId: f.workspace.String(), ResourceId: f.resource.String(),
+				EnvironmentId: testEnvironmentIDForRequestMetrics, IntervalSeconds: 3600,
+				StartTime: timestamppb.New(start), EndTime: timestamppb.New(end),
+			})
+			return err
+		}},
+	}
+	scopes := []struct{ name, caller, workspace string }{
+		{"in a workspace", workspaceReader, f.workspace.String()},
+		{"in the installation", systemReader, installationScope},
+	}
+	// A read that ends before the retention answers empty without ClickHouse; one that ends inside
+	// it reaches the unreachable ClickHouse and fails as Internal.
+	for _, read := range reads {
+		for _, scope := range scopes {
+			if read.name == "request metrics" && scope.workspace == installationScope {
+				continue
+			}
+			days := read.days
+			if scope.workspace == installationScope {
+				days = cfg.SystemRetentionDays
+			}
+			oldest := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+			t.Run(read.name+"/"+scope.name+"/ends before the retention", func(t *testing.T) {
+				err := read.read(callerContext(t, scope.caller), scope.workspace,
+					oldest.Add(-2*time.Hour), oldest.Add(-time.Hour))
+				if err != nil {
+					t.Fatalf("error = %v, want an empty result", err)
+				}
+			})
+			t.Run(read.name+"/"+scope.name+"/ends inside the retention", func(t *testing.T) {
+				err := read.read(callerContext(t, scope.caller), scope.workspace,
+					oldest.Add(-2*time.Hour), oldest.Add(time.Hour))
+				if connect.CodeOf(err) != connect.CodeInternal {
+					t.Fatalf("error = %v, want %v", err, connect.CodeInternal)
+				}
+			})
+		}
+	}
+}

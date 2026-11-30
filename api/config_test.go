@@ -33,7 +33,7 @@ const (
 	clickHouseTimeoutEnv = "CLICKHOUSE_QUERY_TIMEOUT"
 	clickHouseConnsEnv   = "CLICKHOUSE_MAX_CONNS"
 	maxLimitEnv          = "LOCO_OBSERVABILITY_MAX_LIMIT"
-	maxTimeRangeEnv      = "LOCO_OBSERVABILITY_MAX_TIME_RANGE"
+	systemRetentionEnv   = "LOCO_SYSTEM_RETENTION_DAYS"
 	testClickHouseURL    = "clickhouse://loco_reader@clickhouse.loco.test:9000"
 	testClickHouseDB     = "loco_obs"
 )
@@ -127,7 +127,6 @@ func TestNewAPIConfigReadsObservability(t *testing.T) {
 		Limits: guardrails.Limits{
 			DefaultLimit: defaultObservabilityLimit,
 			MaxLimit:     defaultObservabilityMaxLimit,
-			MaxTimeRange: defaultObservabilityMaxTimeRange,
 			MaxBuckets:   defaultObservabilityMaxBuckets,
 		},
 		MaxTailDuration: defaultObservabilityMaxTail,
@@ -136,6 +135,8 @@ func TestNewAPIConfigReadsObservability(t *testing.T) {
 			MaxMemoryBytes: defaultRequestMetricsMaxMemory,
 			MaxRowsRead:    defaultRequestMetricsMaxRowsRead,
 		},
+		CountLimits:         ac.CountLimits,
+		SystemRetentionDays: defaultSystemRetentionDays,
 	}
 	if ac.Observability != wantLimits {
 		t.Errorf("default observability = %+v, want %+v", ac.Observability, wantLimits)
@@ -148,12 +149,12 @@ func TestNewAPIConfigReadsObservability(t *testing.T) {
 		clickHouseTimeoutEnv:                    "7s",
 		"LOCO_OBSERVABILITY_DEFAULT_LIMIT":      "10",
 		maxLimitEnv:                             "20",
-		maxTimeRangeEnv:                         "48h",
 		"LOCO_OBSERVABILITY_MAX_TAIL_DURATION":  "5m",
 		"LOCO_OBSERVABILITY_MAX_BUCKETS":        "30",
 		"LOCO_REQUEST_METRICS_MAX_GROUPS":       "200",
 		"LOCO_REQUEST_METRICS_MAX_MEMORY_BYTES": "67108864",
 		"LOCO_REQUEST_METRICS_MAX_ROWS_READ":    "5000",
+		systemRetentionEnv:                      "14",
 	} {
 		t.Setenv(name, value)
 	}
@@ -168,7 +169,6 @@ func TestNewAPIConfigReadsObservability(t *testing.T) {
 		Limits: guardrails.Limits{
 			DefaultLimit: 10,
 			MaxLimit:     20,
-			MaxTimeRange: 48 * time.Hour,
 			MaxBuckets:   30,
 		},
 		MaxTailDuration: 5 * time.Minute,
@@ -177,6 +177,8 @@ func TestNewAPIConfigReadsObservability(t *testing.T) {
 			MaxMemoryBytes: 67108864,
 			MaxRowsRead:    5000,
 		},
+		CountLimits:         ac.CountLimits,
+		SystemRetentionDays: 14,
 	}
 	if ac.Observability != wantLimits {
 		t.Errorf("observability = %+v, want %+v", ac.Observability, wantLimits)
@@ -668,11 +670,7 @@ func TestNewAPIConfigPanicsOnInvalidConfig(t *testing.T) {
 			envconfig.ErrNotPositive,
 		},
 		{"zero observability limit", map[string]string{maxLimitEnv: "0"}, envconfig.ErrNotPositive},
-		{
-			"zero observability time range",
-			map[string]string{maxTimeRangeEnv: "0s"},
-			envconfig.ErrNotPositive,
-		},
+		{"zero system retention", map[string]string{systemRetentionEnv: "0"}, envconfig.ErrNotPositive},
 		{"malformed install webhooks", map[string]string{installHooksEnv: "{"}, errInvalidInstallWebhooks},
 		{
 			"install webhook without a secret",

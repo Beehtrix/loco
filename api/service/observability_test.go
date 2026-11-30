@@ -17,6 +17,7 @@ import (
 	"github.com/team-loco/loco/api/db/dbtest"
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/interceptor"
+	"github.com/team-loco/loco/api/limits"
 	"github.com/team-loco/loco/api/pkg/guardrails"
 	"github.com/team-loco/loco/api/reqctx"
 	observabilityv1 "github.com/team-loco/loco/gen/go/loco/observability/v1"
@@ -37,13 +38,15 @@ const (
 )
 
 var observabilityTestConfig = ObservabilityConfig{
-	Limits:          guardrails.Limits{DefaultLimit: 1, MaxLimit: 2, MaxTimeRange: time.Hour, MaxBuckets: 60},
+	Limits:          guardrails.Limits{DefaultLimit: 1, MaxLimit: 2, MaxBuckets: 60},
 	MaxTailDuration: time.Minute,
 	RequestMetricsLimits: chClient.RequestMetricsLimits{
 		MaxGroups:      10000,
 		MaxMemoryBytes: 256 * 1024 * 1024,
 		MaxRowsRead:    10000000,
 	},
+	CountLimits:         limits.Defaults(),
+	SystemRetentionDays: 30,
 }
 
 type observabilityClient = observabilityv1connect.ObservabilityServiceClient

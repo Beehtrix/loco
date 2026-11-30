@@ -467,15 +467,14 @@ func newDeps(
 		clusterSilenceSweeper:  sweepers.NewClusterSilenceSweeper(pool, clusterSilentAfter, ac.HeartbeatInterval),
 
 		config: service.NewConfigServer(service.ConfigSettings{
-			APIVersion:                ac.Version,
-			MinCLIVersion:             ac.MinCLIVersion,
-			SchemaURL:                 ac.SchemaURL,
-			ServiceDefaults:           ac.ServiceDefaults,
-			AuthIssuers:               ac.AuthIssuers,
-			OrgLinks:                  ac.OrgLinks,
-			APITokenMaxLifetime:       ac.Tokens.MaxAPITokenDuration,
-			ObservabilityMaxTimeRange: ac.Observability.Limits.MaxTimeRange,
-			CountLimits:               ac.CountLimits,
+			APIVersion:          ac.Version,
+			MinCLIVersion:       ac.MinCLIVersion,
+			SchemaURL:           ac.SchemaURL,
+			ServiceDefaults:     ac.ServiceDefaults,
+			AuthIssuers:         ac.AuthIssuers,
+			OrgLinks:            ac.OrgLinks,
+			APITokenMaxLifetime: ac.Tokens.MaxAPITokenDuration,
+			CountLimits:         ac.CountLimits,
 			HistoryRetention: &configv1.HistoryRetention{
 				BuildImagesPerResource: ac.ImageSweep.Retention,
 				Events:                 durationpb.New(ac.EventsRetention),

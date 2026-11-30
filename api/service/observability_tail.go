@@ -31,12 +31,19 @@ func (s *ObservabilityServer) TailLogs(
 	stream observabilityv1connect.ObservabilityServiceTailLogsServerStream,
 ) (err error) {
 	started := time.Now()
-	if validationErr := guardrails.ValidateTailRequest(req, s.cfg.Limits, started); validationErr != nil {
+	if validationErr := guardrails.ValidateTailRequest(req, started); validationErr != nil {
 		return connect.NewError(connect.CodeInvalidArgument, publicInvalidRequest).WithCause(validationErr)
 	}
 	query, err := s.logQuery(ctx, req)
 	if err != nil {
 		return err
+	}
+	query.Start, query.Limit = started.Add(-defaultTailLookback), tailPageSize
+	if start := req.GetStartTime(); start != nil {
+		query.Start, err = s.keptStart(ctx, req.GetWorkspaceId(), req.GetInstallation(), logRetention, start.AsTime())
+		if err != nil {
+			return err
+		}
 	}
 	ctx, stop, err := auth.GuardStream(ctx, func(check context.Context) error {
 		return s.authorizeRead(
@@ -56,10 +63,6 @@ func (s *ObservabilityServer) TailLogs(
 	// The first poll can find nothing for seconds; open the stream for the client before it.
 	if err = stream.SendHeaders(); err != nil {
 		return err
-	}
-	query.Start, query.Limit = started.Add(-defaultTailLookback), tailPageSize
-	if req.GetStartTime() != nil {
-		query.Start = req.GetStartTime().AsTime()
 	}
 	return s.tailLoop(ctx, query, func(response *observabilityv1.TailLogsResponse) error {
 		if contextErr := ctx.Err(); contextErr != nil {

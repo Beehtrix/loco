@@ -1,6 +1,5 @@
 import argparse
 import re
-from datetime import datetime, timedelta
 from pathlib import Path
 
 from harness import expect_rpc, load_state, open_page, repo, session
@@ -176,35 +175,21 @@ with session(out) as browser:
 
     context, page, errors = open_page(browser, state=state)
 
-    def short_range(route):
+    def one_day(route):
         response = route.fetch()
-        route.fulfill(
-            response=response,
-            json={**response.json(), "observabilityMaxTimeRange": "21600s"},
-        )
+        body = response.json()
+        body["workspace"]["effectiveRetention"]["metricDays"] = 1
+        route.fulfill(response=response, json=body)
 
-    page.route(CONFIG, short_range)
+    page.route("**/loco.workspace.v1.WorkspaceService/GetWorkspace*", one_day)
     page.route(METRICS, metrics)
-    metric_requests = []
-    page.on(
-        "request",
-        lambda request: (
-            metric_requests.append(request.post_data_json)
-            if request.url.endswith("/QueryMetrics")
-            else None
-        ),
-    )
-    page.goto(f"{base}?env=production")
-    expect(page.get_by_role("status").filter(has_text="Public traffic")).to_have_text(
-        "Public traffic needs a query limit of at least 24 hours."
-    )
-    # The resource table still reads its independent one-hour traffic series.
-    assert all(
-        datetime.fromisoformat(body["endTime"])
-        - datetime.fromisoformat(body["startTime"])
-        == timedelta(hours=1)
-        for body in metric_requests
-    ), metric_requests
+    with expect_rpc(
+        page, "QueryMetrics", lambda body: body.get("intervalSeconds") == 1440
+    ):
+        page.goto(f"{base}?env=production&range=7d")
+    ranges = page.get_by_role("group", name="Time range", exact=True)
+    expect(ranges.get_by_role("button")).to_have_text(["24h"])
+    expect(page).not_to_have_url(re.compile(r"[?&]range=7d"))
     assert not errors, errors
     context.close()
 

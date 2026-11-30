@@ -82,13 +82,12 @@ export function emptyBuildLogText(status: BuildStatus): string {
 export type BuildLogSource =
 	{ kind: "none" } | { kind: "tail"; sinceMs: number } | { kind: "query"; startMs: number; endMs: number };
 
-export function buildLogSource(build: Build, maxRangeMs: number): BuildLogSource {
+export function buildLogSource(build: Build): BuildLogSource {
 	if (build.status === BuildStatus.AWAITING_UPLOAD) return { kind: "none" };
 	const createdMs = tsMs(build.createdAt);
 	const finishedMs = maybeTsMs(build.finishedAt);
 	if (!isBuildFinished(build.status) || finishedMs === undefined) return { kind: "tail", sinceMs: createdMs };
-	const endMs = finishedMs + FINISHED_LOG_MARGIN_MS;
-	return { kind: "query", startMs: Math.max(createdMs, endMs - maxRangeMs), endMs };
+	return { kind: "query", startMs: createdMs, endMs: finishedMs + FINISHED_LOG_MARGIN_MS };
 }
 
 export function deploymentBuildId(dep: Deployment): string | undefined {
