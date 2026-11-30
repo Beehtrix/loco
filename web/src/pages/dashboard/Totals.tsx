@@ -20,10 +20,11 @@ import {
 	type TrafficField,
 	type TrafficPoint,
 } from "@/lib/traffic";
+import { useTelemetryMaxRange } from "@/hooks/useObservabilityMaxRange";
 import { stepSeconds } from "@/lib/obs-time";
 import { DAY_MS, msToTimestamp } from "@/lib/time";
 import { ChevronDownIcon, InfoIcon } from "lucide-react";
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { NavArrow } from "@/components/design/NavArrow";
@@ -507,11 +508,23 @@ export function Totals({
 	nowMs: number;
 	actions?: ReactNode;
 }) {
-	const [range, setRange] = useQueryState("range", rangeParser);
+	const [requestedRange, setRange] = useQueryState("range", rangeParser);
+	const maximum = useTelemetryMaxRange("metricDays", orgId, workspaceId);
+	const ranges = RANGES.filter((r) => maximum === undefined || RANGE_DAYS[r] * DAY_MS <= maximum);
+	const range = ranges.includes(requestedRange) ? requestedRange : ranges[0];
+	useEffect(() => {
+		if (range !== undefined && requestedRange !== range) void setRange(range);
+	}, [requestedRange, range, setRange]);
 	const multiTenant = useMultiTenant();
-	const spanMs = RANGE_DAYS[range] * DAY_MS;
+	const spanMs = range === undefined ? 0 : RANGE_DAYS[range] * DAY_MS;
 	const stepMs = stepSeconds(spanMs) * 1000;
-	const scope = { workspaceId, environmentId, resourceIds: [], spanMs };
+	const scope = {
+		workspaceId,
+		environmentId,
+		resourceIds: [],
+		spanMs,
+		enabled: maximum !== undefined && range !== undefined,
+	};
 	const traffic = useTraffic(scope);
 	const priorEndMs = Math.floor(nowMs / stepMs) * stepMs - spanMs;
 	const prior = useTraffic({ ...scope, endMs: priorEndMs });
@@ -519,7 +532,8 @@ export function Totals({
 		current: { startMs: traffic.endMs - spanMs, endMs: traffic.endMs },
 		prior: { startMs: priorEndMs - spanMs, endMs: priorEndMs },
 	};
-	const state = traffic.isLoading ? "loading" : traffic.error !== null ? "error" : "ready";
+	const loading = maximum === undefined || traffic.isLoading;
+	const state = loading ? "loading" : traffic.error !== null ? "error" : "ready";
 	const trafficIds = [...new Set([...traffic.points, ...prior.points].map((p) => p.resourceId))].toSorted();
 	const names = useResourceNames(workspaceId, trafficIds);
 	const gone = names !== undefined && trafficIds.some((id) => !names.has(id));
@@ -531,10 +545,10 @@ export function Totals({
 			environmentId,
 			startTime: msToTimestamp(windows.current.startMs),
 			endTime: msToTimestamp(windows.current.endMs),
-			bucketCount: RANGE_BUCKETS[range],
+			bucketCount: range === undefined ? 0 : RANGE_BUCKETS[range],
 			maxResourceNames: MARKER_NAMES,
 		},
-		{ enabled: state === "ready" },
+		{ enabled: state === "ready" && range !== undefined },
 	).data?.buckets;
 	const allocation = useQuery(
 		getEnvironmentAllocation,
@@ -543,6 +557,9 @@ export function Totals({
 	);
 	const metricsHref = observabilityPath(orgId, workspaceId, "metrics", { env: envName, range: spanMs });
 	const sizeHref = `${resourcesPath(orgId, workspaceId)}?${new URLSearchParams({ env: envName, sort: "size.desc" }).toString()}`;
+	if (range === undefined) {
+		return <p role="status">Public traffic needs a query limit of at least 24 hours.</p>;
+	}
 	return (
 		<Section
 			title="Overview"
@@ -558,7 +575,7 @@ export function Totals({
 							if (next !== undefined) void setRange(next);
 						}}
 					>
-						{RANGES.map((r) => (
+						{ranges.map((r) => (
 							<ToggleGroupItem key={r} value={r}>
 								{r}
 							</ToggleGroupItem>
