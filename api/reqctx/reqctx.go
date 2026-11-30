@@ -5,6 +5,7 @@ package reqctx
 import (
 	"context"
 	"net/netip"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -17,6 +18,7 @@ type key int
 const (
 	requestKey key = iota
 	principalKey
+	authorityKey
 )
 
 // Request identifies one RPC call and where it came from.
@@ -58,6 +60,9 @@ func RequestFrom(ctx context.Context) (Request, bool) {
 }
 
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	if ctx.Value(authorityKey) == nil {
+		ctx = context.WithValue(ctx, authorityKey, new(atomic.Bool))
+	}
 	return context.WithValue(ctx, principalKey, p)
 }
 
@@ -65,4 +70,17 @@ func WithPrincipal(ctx context.Context, p Principal) context.Context {
 func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(principalKey).(Principal)
 	return p, ok
+}
+
+// MarkOperatorAuthority preserves an installation requirement across the request's checks.
+func MarkOperatorAuthority(ctx context.Context) {
+	if authority, ok := ctx.Value(authorityKey).(*atomic.Bool); ok {
+		authority.Store(true)
+	}
+}
+
+// OperatorAuthority reports whether any check in the request needed installation authority.
+func OperatorAuthority(ctx context.Context) bool {
+	authority, ok := ctx.Value(authorityKey).(*atomic.Bool)
+	return ok && authority.Load()
 }
