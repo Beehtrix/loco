@@ -20,6 +20,7 @@ type Watcher struct {
 	secrets   client.Reader
 	namespace string
 	feed      *kube.Feed[*agentv1.PlacementStatus]
+	missed    *kube.Feed[*agentv1.CronMissedReport]
 	cache     *kube.Cache
 }
 
@@ -33,7 +34,15 @@ func Start(ctx context.Context, cfg *rest.Config, namespace string) (*Watcher, e
 		return nil, fmt.Errorf("failed to create Secret client: %w", err)
 	}
 	w := newWatcher(nil, secrets, namespace)
-	c, err := kube.StartCache(ctx, cfg, scheme, namespace, &locoControllerV1.Application{}, w.observe, w.forget)
+	c, err := kube.StartCache(
+		ctx,
+		cfg,
+		scheme,
+		kube.Namespace(namespace),
+		&locoControllerV1.Application{},
+		w.observe,
+		w.forget,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +62,7 @@ func newWatcher(reader, secrets client.Reader, namespace string) *Watcher {
 		secrets:   secrets,
 		namespace: namespace,
 		feed:      kube.NewFeed[*agentv1.PlacementStatus](),
+		missed:    kube.NewFeed[*agentv1.CronMissedReport](),
 	}
 }
 
@@ -139,6 +149,13 @@ func (w *Watcher) observe(app *locoControllerV1.Application) {
 		DeploymentId:     app.Status.ObservedDeploymentID,
 		ObservedRevision: app.Status.ObservedPlacementRevision,
 		ReadyReplicas:    app.Status.ReadyReplicas,
+	}
+	if app.Spec.Type == locoControllerV1.ResourceTypeCron {
+		status.Cron = &agentv1.CronPlacementStatus{}
+		if cron := app.Status.Cron; cron != nil && cron.NextTick != nil {
+			status.Cron.NextRunAt = timestamppb.New(cron.NextTick.Time)
+		}
+		w.observeMissed(placementID, app.Status.Cron)
 	}
 	if rollout := app.Status.Rollout; rollout != nil {
 		status.DesiredReplicas = rollout.DesiredReplicas
@@ -259,4 +276,5 @@ func (w *Watcher) forget(app *locoControllerV1.Application) {
 		return
 	}
 	w.feed.Forget(placementID)
+	w.missed.Forget(placementID)
 }
