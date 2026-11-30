@@ -2133,7 +2133,9 @@ def resources(page):
 
 
 def title_tooltip(page):
-    page.goto(state["ui_url"] + base + "/resources?env=production")
+    # The reservations result renders above the table and shifts it.
+    with expect_rpc(page, "ListResourceAllocations", lambda body: True):
+        page.goto(state["ui_url"] + base + "/resources?env=production")
     tip = page.get_by_role("tooltip")
     columns = page.get_by_role("button", name="Add a column", exact=True)
     started = time.monotonic()
