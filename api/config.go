@@ -150,9 +150,7 @@ const (
 	defaultPlacementPollInterval = 5 * time.Second
 	defaultActivityPollInterval  = 30 * time.Second
 
-	defaultWebhookTimeout      = 10 * time.Second
-	defaultWebhookBatch        = 50
-	defaultWebhookPollInterval = 2 * time.Second
+	defaultWebhookTimeout = 10 * time.Second
 
 	defaultSecretMaxValueBytes     = 64 * 1024
 	defaultSecretMaxPlacementBytes = 768 * 1024
@@ -511,9 +509,7 @@ func newTokenConfig() tvm.Config {
 func newWebhookConfig() webhooks.Config {
 	return webhooks.Config{
 		RequestTimeout: envconfig.PositiveDuration("WEBHOOK_TIMEOUT", defaultWebhookTimeout),
-		ClaimBatch:     positiveInt32Env("WEBHOOK_BATCH", defaultWebhookBatch),
 		RetryDelays:    positiveDurationListEnv("WEBHOOK_RETRY_DELAYS", defaultWebhookRetryDelays),
-		PollInterval:   envconfig.PositiveDuration("WEBHOOK_POLL_INTERVAL", defaultWebhookPollInterval),
 	}
 }
 

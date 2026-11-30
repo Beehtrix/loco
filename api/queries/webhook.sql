@@ -84,25 +84,11 @@ UPDATE webhook_deliveries
 SET status = 'pending', attempts = 0, next_attempt_at = NOW(), delivered_at = NULL, last_error = NULL
 WHERE id = $1;
 
--- name: ClaimWebhookDeliveries :many
-UPDATE webhook_deliveries d
-SET next_attempt_at = NOW() + make_interval(secs => sqlc.arg('lease_seconds')::int),
-    attempts = d.attempts + 1
-WHERE d.id IN (
-    SELECT q.id
-    FROM webhook_deliveries q
-    WHERE q.status = 'pending' AND q.next_attempt_at <= NOW()
-    ORDER BY q.next_attempt_at
-    LIMIT sqlc.arg('max_rows')
-    FOR UPDATE SKIP LOCKED
-)
-RETURNING d.id, d.attempts;
-
 -- name: GetWebhookDeliveryPayload :one
 -- The delivery's event with its producer and, for a build or deployment, the principal that requested
 -- it; or its audit record with the principal, the target as subject and its changes. Principals carry
 -- the name and email the audit record holds.
-SELECT d.id, w.id AS webhook_id, w.url, w.provider, w.kek_id, w.wrapped_dek,
+SELECT d.id, d.status, w.id AS webhook_id, w.url, w.provider, w.kek_id, w.wrapped_dek,
        w.secret, w.previous_secret, w.previous_secret_expires_at, w.kind,
        'event'::text AS record, e.seq, e.id AS event_id, e.type, e.org_id, e.workspace_id, e.resource_id,
        e.environment_id, e.producer_type::text AS source_type, e.producer_id AS source_id,
@@ -118,7 +104,7 @@ LEFT JOIN deployments sd ON e.subject_type = 'deployment' AND sd.id = e.subject_
 LEFT JOIN audit_log ia ON ia.id = COALESCE(sb.requested_by_audit_id, sd.requested_by_audit_id)
 WHERE d.id = $1
 UNION ALL
-SELECT d.id, w.id, w.url, w.provider, w.kek_id, w.wrapped_dek,
+SELECT d.id, d.status, w.id, w.url, w.provider, w.kek_id, w.wrapped_dek,
        w.secret, w.previous_secret, w.previous_secret_expires_at, w.kind,
        'audit', a.seq, a.id, a.action, a.org_id, a.workspace_id, a.resource_id, a.environment_id,
        a.principal_type::text, a.principal_id, a.target_type, a.target_id, '', '', a.request_id, a.traceparent,
@@ -133,15 +119,15 @@ UPDATE webhook_deliveries
 SET status = sqlc.arg('status'),
     last_error = sqlc.narg('last_error'),
     next_attempt_at = sqlc.arg('next_attempt_at'),
-    delivered_at = sqlc.narg('delivered_at')
-WHERE id = sqlc.arg('id') AND attempts = sqlc.arg('attempts');
+    delivered_at = sqlc.narg('delivered_at'),
+    attempts = sqlc.arg('attempts')
+WHERE id = sqlc.arg('id') AND status = 'pending';
 
--- name: PostponeWebhookDelivery :execrows
+-- name: PostponeWebhookDelivery :exec
 UPDATE webhook_deliveries
-SET attempts = attempts - 1,
-    last_error = sqlc.arg('last_error'),
+SET last_error = sqlc.arg('last_error'),
     next_attempt_at = sqlc.arg('next_attempt_at')
-WHERE id = sqlc.arg('id') AND attempts = sqlc.arg('attempts');
+WHERE id = sqlc.arg('id');
 
 -- name: LockInstallWebhooks :exec
 SELECT pg_advisory_xact_lock(sqlc.arg(lock_key)::bigint);

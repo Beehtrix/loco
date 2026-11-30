@@ -50,9 +50,7 @@ const (
 	retentionEnv        = "EVENTS_RETENTION"
 	installHooksEnv     = "INSTALL_WEBHOOKS"
 	webhookTimeoutEnv   = "WEBHOOK_TIMEOUT"
-	webhookBatchEnv     = "WEBHOOK_BATCH"
 	webhookRetryEnv     = "WEBHOOK_RETRY_DELAYS"
-	webhookPollEnv      = "WEBHOOK_POLL_INTERVAL"
 	orgLinksEnv         = "ORG_LINKS"
 	authIssuersEnv      = "AUTH_ISSUERS"
 	testIssuer          = "https://issuer.loco.test"
@@ -315,15 +313,11 @@ func TestNewAPIConfigPanicsWithoutDatabaseURL(t *testing.T) {
 func TestNewAPIConfigReadsWebhookDelivery(t *testing.T) {
 	clearAPIConfigEnv(t)
 	t.Setenv(webhookTimeoutEnv, "3s")
-	t.Setenv(webhookBatchEnv, "7")
 	t.Setenv(webhookRetryEnv, "1s, 1m")
-	t.Setenv(webhookPollEnv, "500ms")
 	got := newAPIConfig().Webhooks
 	want := webhooks.Config{
 		RequestTimeout: 3 * time.Second,
-		ClaimBatch:     7,
 		RetryDelays:    []time.Duration{time.Second, time.Minute},
-		PollInterval:   500 * time.Millisecond,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("webhooks = %+v, want %+v", got, want)

@@ -178,8 +178,6 @@ A dashboard sign-in, `loco login` and `loco login --device` keep their state in 
 | `INSTALL_WEBHOOKS` | empty | JSON array of install webhooks. See [webhooks](../operations/webhooks.md). |
 | `WEBHOOK_TIMEOUT` | `10s` | Limit on each delivery attempt. |
 | `WEBHOOK_RETRY_DELAYS` | `30s,2m,10m,1h,6h,24h` | Comma-separated waits between delivery attempts. |
-| `WEBHOOK_BATCH` | `50` | Deliveries the dispatcher claims at a time. |
-| `WEBHOOK_POLL_INTERVAL` | `2s` | How often the dispatcher checks for deliveries. |
 | `WEBHOOK_ALLOW_PRIVATE_NETWORKS` | `false` | Allow workspace webhooks to use `http` URLs and deliver to private, loopback and link-local addresses. |
 
 ## CLI and dashboard
