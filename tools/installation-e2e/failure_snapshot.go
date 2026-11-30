@@ -15,8 +15,10 @@ import (
 
 const failureSnapshotTimeout = 30 * time.Second
 const snapshotFailed = "Failed"
+const snapshotSucceeded = "Succeeded"
 const snapshotTrue = "True"
 const snapshotReady = "Ready"
+const snapshotPod = "Pod"
 
 var snapshotCPU = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,9})?m?$`)
 var snapshotMemory = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,9})?([KMGTPE]i?|k)?$`)
@@ -33,8 +35,17 @@ var snapshotFluxNames = append(
 type snapshotObject struct {
 	Kind     string `json:"kind"`
 	Metadata struct {
-		Name string `json:"name"`
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
 	} `json:"metadata"`
+	Count  int `json:"count"`
+	Series struct {
+		Count int `json:"count"`
+	} `json:"series"`
+	InvolvedObject struct {
+		Kind string `json:"kind"`
+		Name string `json:"name"`
+	} `json:"involvedObject"`
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
 	Note    string `json:"note"`
@@ -56,19 +67,30 @@ type snapshotObject struct {
 }
 
 type snapshotContainer struct {
-	State struct {
+	Name         string `json:"name"`
+	Ready        bool   `json:"ready"`
+	RestartCount int32  `json:"restartCount"`
+	State        struct {
 		Waiting struct {
 			Reason  string `json:"reason"`
 			Message string `json:"message"`
 		} `json:"waiting"`
 		Terminated struct {
-			Reason string `json:"reason"`
+			Reason   string `json:"reason"`
+			ExitCode int32  `json:"exitCode"`
 		} `json:"terminated"`
 	} `json:"state"`
+	LastState struct {
+		Terminated struct {
+			Reason   string `json:"reason"`
+			ExitCode int32  `json:"exitCode"`
+		} `json:"terminated"`
+	} `json:"lastState"`
 }
 
-func (f *fixture) failureSnapshot(ctx context.Context) {
+func (f *fixture) failureSnapshot(ctx context.Context, phase string) {
 	counts := map[string]int{}
+	var controlPlane []snapshotObject
 	for _, args := range [][]string{
 		{kubectlGet, "pods,jobs,builds,events", "--all-namespaces"},
 		{kubectlGet, "nodes"},
@@ -76,7 +98,7 @@ func (f *fixture) failureSnapshot(ctx context.Context) {
 	} {
 		args = append(args, "-o", "json")
 		invocation := append([]string{"--kubeconfig", f.kubeconfig}, args...)
-		cmd := exec.CommandContext(ctx, "kubectl", invocation...)
+		cmd := exec.CommandContext(ctx, kubectlExecutable, invocation...)
 		cmd.Dir = f.root
 		var output boundedOutput
 		cmd.Stdout, cmd.Stderr = &output, io.Discard
@@ -91,12 +113,18 @@ func (f *fixture) failureSnapshot(ctx context.Context) {
 		}
 		for _, object := range result.Items {
 			countSnapshotState(counts, object)
+			if phase == phaseControlPlane {
+				controlPlane = append(controlPlane, object)
+			}
 		}
 	}
 	keys := maps.Keys(counts)
 	states := slices.Sorted(keys)
 	for _, state := range states {
 		fmt.Printf("installation-e2e snapshot: %s count=%d\n", state, counts[state])
+	}
+	if phase == phaseControlPlane {
+		controlPlaneSnapshot(controlPlane)
 	}
 }
 
@@ -105,7 +133,7 @@ func countSnapshotState(counts map[string]int, object snapshotObject) {
 	case "Build":
 		// phase strings are owned by k8sapi/v1alpha1/build_types.go.
 		if slices.Contains(
-			[]string{"Pending", "Running", "Succeeded", snapshotFailed, "Canceled"}, object.Status.Phase,
+			[]string{"Pending", "Running", snapshotSucceeded, snapshotFailed, "Canceled"}, object.Status.Phase,
 		) {
 			counts["BuildPhase="+object.Status.Phase]++
 		}
@@ -116,9 +144,9 @@ func countSnapshotState(counts map[string]int, object snapshotObject) {
 				counts["JobFailedDeadlineExceeded"]++
 			}
 		}
-	case "Pod":
+	case snapshotPod:
 		if slices.Contains(
-			[]string{"Pending", "Running", "Succeeded", snapshotFailed, "Unknown"}, object.Status.Phase,
+			[]string{"Pending", "Running", snapshotSucceeded, snapshotFailed, "Unknown"}, object.Status.Phase,
 		) {
 			counts["PodPhase="+object.Status.Phase]++
 		}
@@ -192,7 +220,7 @@ func countFluxState(counts map[string]int, object snapshotObject) {
 			!slices.Contains(snapshotConditionStatuses, condition.Status) {
 			continue
 		}
-		reason := "unknown"
+		reason := snapshotUnrecognized
 		if snapshotReason.MatchString(condition.Reason) {
 			reason = condition.Reason
 		}
