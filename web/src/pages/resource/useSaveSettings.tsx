@@ -37,6 +37,30 @@ import {
 	variablesChanged,
 } from "./settings-draft";
 
+const SECTION_IDS: Partial<Record<keyof SettingsDraft, string>> = {
+	name: "set-general",
+	description: "set-general",
+	image: "set-image",
+	command: "set-command",
+	args: "set-command",
+	scaling: "set-scaling",
+	cpu: "set-size",
+	memory: "set-size",
+	regions: "set-regions",
+	restartPolicy: "set-deployment",
+	maxRestarts: "set-deployment",
+	deployTimeout: "set-deployment",
+	observability: "set-observability",
+	port: "set-net",
+	isPublic: "set-net",
+	subdomain: "set-net",
+	appDomain: "set-net",
+	health: "set-health",
+	added: "set-env",
+	env: "set-env",
+	removedEnv: "set-env",
+};
+
 const SPEC_KEYS = ["image", "port", "health", "observability", "command", "args"] as const;
 
 const DOMAIN_KEYS = ["isPublic", "subdomain", "appDomain"] as const;
@@ -65,6 +89,7 @@ export interface SaveRequest {
  */
 export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) => Promise<void>) {
 	const [saving, setSaving] = useState(false);
+	const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
 	const update = useMutation(updateResource);
 	const addDomain = useMutation(createResourceDomain);
 	const removeDomain = useMutation(deleteResourceDomain);
@@ -93,6 +118,15 @@ export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) =>
 		const domains = resource.domains.filter((domain) => domain.environmentId === environmentId);
 		const draft = effectiveDraft(raw, base);
 		const failures: string[] = [];
+		const sectionErrors: Record<string, string> = {};
+		const failed = (label: string, keys: readonly (keyof SettingsDraft)[], err: unknown) => {
+			const message = `${label}: ${getErrorMessage(err, "failed")}`;
+			failures.push(message);
+			const ids = new Set(keys.filter((key) => next[key] !== undefined).map((key) => SECTION_IDS[key]));
+			for (const id of ids) {
+				if (id !== undefined) sectionErrors[id] = [sectionErrors[id], message].filter(Boolean).join("\n");
+			}
+		};
 		let next = draft;
 		const attempt = async (label: string, keys: readonly (keyof SettingsDraft)[], run: () => Promise<unknown>) => {
 			try {
@@ -100,7 +134,7 @@ export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) =>
 				next = omit(next, keys);
 				return true;
 			} catch (err) {
-				failures.push(`${label}: ${getErrorMessage(err, "failed")}`);
+				failed(label, keys, err);
 				return false;
 			}
 		};
@@ -188,7 +222,7 @@ export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) =>
 					});
 					return;
 				}
-				failures.push(`Regions: ${getErrorMessage(err, "failed")}`);
+				failed("Regions", REGION_MAP_KEYS, err);
 			}
 		}
 		if (failurePolicyChanged(draft, base)) {
@@ -221,7 +255,7 @@ export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) =>
 				});
 				savedRegions.push(...planned.regions);
 			} catch (err) {
-				failures.push(`${planned.regions.join(", ")}: ${getErrorMessage(err, "failed")}`);
+				failed(planned.regions.join(", "), [...SPEC_KEYS, ...DOMAIN_KEYS, ...VARIABLE_KEYS], err);
 			}
 		}
 		// Once any deployment saved, the deployment settings clear: the reload shows what each region runs.
@@ -243,6 +277,7 @@ export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) =>
 					</>
 				),
 			});
+			setSaveErrors(sectionErrors);
 			return;
 		}
 		const { rolling, stopping } =
@@ -270,6 +305,7 @@ export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) =>
 
 	// Saving lasts until the page has reloaded what runs, so the next edit starts from it.
 	const save = async (request: SaveRequest) => {
+		setSaveErrors({});
 		setSaving(true);
 		try {
 			await saveAll(request);
@@ -278,5 +314,12 @@ export function useSaveSettings(onDone: (next: SettingsDraft, notice: Notice) =>
 		}
 	};
 
-	return { save, saving };
+	return {
+		save,
+		saving,
+		saveErrors,
+		clearSaveErrors: () => {
+			setSaveErrors({});
+		},
+	};
 }

@@ -1,6 +1,6 @@
 import { useQuery } from "@connectrpc/connect-query";
 import { ArrowLeftIcon } from "lucide-react";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { use, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { getConfig } from "@gen/loco/config/v1/config-ConfigService_connectquery";
 import { listAppDomains } from "@gen/loco/domain/v1/domain-DomainService_connectquery";
 import { getResourceEnv, listRegions } from "@gen/loco/resource/v1/resource-ResourceService_connectquery";
@@ -49,6 +49,7 @@ import {
 	RegionsSection,
 	ScalingSection,
 	SettingsBlock,
+	SettingsSaveErrorsContext,
 	SizeSection,
 	ObservabilitySection,
 	DeploymentSection,
@@ -222,6 +223,19 @@ export function SettingsView({
 	const changes = changeNames(draft, base);
 	const count = changes.length;
 	const redeploys = regionMapChanged(draft, base) || planned.length > 0;
+	const saveErrors = use(SettingsSaveErrorsContext);
+	const wasSavingRef = useRef(saving);
+	useEffect(() => {
+		const finished = wasSavingRef.current && !saving;
+		wasSavingRef.current = saving;
+		if (!finished) return;
+		const first = NAV.find(({ id }) => saveErrors[id] !== undefined);
+		if (first === undefined) return;
+		pinnedRef.current = false;
+		const section = document.getElementById(first.id);
+		section?.focus({ preventScroll: true });
+		scrollToSection(section);
+	}, [saveErrors, saving]);
 	const submit = async () => {
 		await onSave(draft, validate);
 		setTried(false);
