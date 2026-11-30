@@ -22,8 +22,8 @@ name, resource, base = seed_settings_resource(state, "public")
 domain = f"{name}.apps.example.test"
 sql(
     state,
-    f"""INSERT INTO resource_domains(resource_id, environment_id, domain, domain_source, subdomain_label, app_domain, is_primary)
-SELECT '{resource}', id, '{domain}', 'app', '{name}', 'apps.example.test', true
+    f"""INSERT INTO resource_domains(resource_id, environment_id, domain, domain_source, subdomain_label, app_domain)
+SELECT '{resource}', id, '{domain}', 'app', '{name}', 'apps.example.test'
 FROM environments WHERE workspace_id='{workspace}' AND slug='production';""",
 )
 
@@ -60,7 +60,7 @@ with session(out) as browser:
     with page.expect_request(
         lambda request: request.url.endswith("/DeleteResourceDomain")
     ):
-        dialog.get_by_role("button", name="Remove domains and save", exact=True).click()
+        dialog.get_by_role("button", name="Remove domain and save", exact=True).click()
     assert len(removals) == 1, removals
     assert not errors, errors
     context.close()
