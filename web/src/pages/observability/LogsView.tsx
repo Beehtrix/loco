@@ -195,6 +195,7 @@ export function LogsView() {
 		around: anchor ?? undefined,
 		limit: BATCH,
 		enabled: !backend.impossible,
+		keepPrevious: true,
 	});
 	const tailState = useTailLogs({
 		workspaceId,
@@ -573,7 +574,12 @@ export function LogsView() {
 						)}
 					</section>
 
-					<section aria-label="Log lines" className="flex min-w-0 flex-col rounded-card bg-panel">
+					<section
+						aria-label="Log lines"
+						aria-busy={logs.isPlaceholderData}
+						inert={logs.isPlaceholderData}
+						className={cn("flex min-w-0 flex-col rounded-card bg-panel", logs.isPlaceholderData && "opacity-50")}
+					>
 						{held > 0 && (
 							<button
 								type="button"
