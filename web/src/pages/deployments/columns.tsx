@@ -1,26 +1,19 @@
-import type { Deployment } from "@gen/loco/deployment/v1/deployment_pb";
 import { Link } from "react-router";
 import { deploymentMessage } from "@/hooks/deployment-watch";
-import { useTimePreferences } from "@/lib/use-time-preferences";
 import { CellText, type DataColumn } from "@/components/design/DataTable";
-import { DeploymentActor, DeploymentId } from "@/components/design/DeploymentOrigin";
-import { DeploymentStatusBadge } from "@/components/design/StatusBadge";
-import { deploymentRegions } from "@/lib/deployment-utils";
-import { agoLabel, formatStarted, readyMs } from "@/lib/time";
-import { deploymentState } from "@/pages/dashboard/deploymentRows";
+import {
+	DeploymentActor,
+	DeploymentId,
+	DeploymentWhen,
+	DeploymentStatusCell,
+	DeploymentRegionsCell,
+	DeploymentMessageCell,
+	DEPLOYMENT_TIME_CELL,
+} from "@/components/design/DeploymentOrigin";
+import type { Deployment } from "@gen/loco/deployment/v1/deployment_pb";
 
 export interface DeploymentRow {
 	deployment: Deployment;
-}
-
-function When({ deployment, nowMs }: { deployment: Deployment; nowMs: number }) {
-	const timePref = useTimePreferences();
-	const ready = readyMs(deployment);
-	return (
-		<span title={ready === undefined ? undefined : formatStarted(ready, timePref)}>
-			{ready === undefined ? "—" : agoLabel(ready, nowMs)}
-		</span>
-	);
 }
 
 export function deploymentColumns(hrefOf: (row: DeploymentRow) => string, nowMs: number): DataColumn<DeploymentRow>[] {
@@ -30,12 +23,7 @@ export function deploymentColumns(hrefOf: (row: DeploymentRow) => string, nowMs:
 			header: "Status",
 			size: 120,
 			minSize: 90,
-			cell: ({ row: { original: r } }) => (
-				<DeploymentStatusBadge
-					phase={r.deployment.status}
-					superseded={deploymentState(r.deployment.status) === "superseded"}
-				/>
-			),
+			cell: ({ row: { original: r } }) => <DeploymentStatusCell deployment={r.deployment} />,
 		},
 		{
 			id: "resource",
@@ -56,9 +44,7 @@ export function deploymentColumns(hrefOf: (row: DeploymentRow) => string, nowMs:
 			header: "Region",
 			size: 110,
 			minSize: 80,
-			cell: ({ row: { original: r } }) => (
-				<CellText text={deploymentRegions(r.deployment).join(", ")} className="font-mono text-[12px] text-fg2" />
-			),
+			cell: ({ row: { original: r } }) => <DeploymentRegionsCell deployment={r.deployment} />,
 		},
 		{
 			id: "deployment",
@@ -80,7 +66,7 @@ export function deploymentColumns(hrefOf: (row: DeploymentRow) => string, nowMs:
 			size: 90,
 			minSize: 90,
 			meta: { grow: true },
-			cell: ({ row: { original: r } }) => <CellText text={deploymentMessage(r.deployment)} className="text-fg2" />,
+			cell: ({ row: { original: r } }) => <DeploymentMessageCell message={deploymentMessage(r.deployment)} />,
 		},
 		{
 			id: "when",
@@ -89,9 +75,9 @@ export function deploymentColumns(hrefOf: (row: DeploymentRow) => string, nowMs:
 			minSize: 64,
 			meta: {
 				align: "end",
-				cellClassName: "font-mono text-[12px] whitespace-nowrap text-fg3",
+				cellClassName: DEPLOYMENT_TIME_CELL,
 			},
-			cell: ({ row: { original: r } }) => <When deployment={r.deployment} nowMs={nowMs} />,
+			cell: ({ row: { original: r } }) => <DeploymentWhen deployment={r.deployment} nowMs={nowMs} />,
 		},
 	];
 }
