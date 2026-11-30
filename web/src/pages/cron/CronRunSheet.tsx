@@ -21,11 +21,10 @@ import { LevelBadge } from "@/pages/observability/format";
 import { logLevel } from "@/pages/observability/query";
 
 import { OutcomeBadge } from "./OutcomeBadge";
-import { durationLabel, isActiveOutcome, runDurationMs, triggerLabel } from "./runs";
+import { durationLabel, isActiveOutcome, logWindow, runDurationMs, triggerLabel } from "./runs";
 
 const POLL_MS = 5_000;
 const LOG_LINES = 200;
-const LOG_MARGIN_MS = 60_000;
 
 function Fact({ term, children }: { term: string; children: React.ReactNode }) {
 	return (
@@ -43,7 +42,6 @@ function AttemptLogs({
 	attempt,
 	run,
 	nowMs,
-	logsHref,
 }: {
 	workspaceId: string;
 	environmentId: string;
@@ -51,12 +49,13 @@ function AttemptLogs({
 	attempt: CronRunAttempt;
 	run: CronRun;
 	nowMs: number;
-	logsHref: (pod: string, from: number, to: number) => string | undefined;
 }) {
 	const pref = useTimePreferences();
-	const from = (maybeTsMs(attempt.startedAt) ?? maybeTsMs(run.startedAt) ?? nowMs) - LOG_MARGIN_MS;
-	const finished = maybeTsMs(attempt.finishedAt) ?? maybeTsMs(run.finishedAt);
-	const to = finished === undefined ? nowMs : finished + LOG_MARGIN_MS * 2;
+	const { from, to } = logWindow(
+		maybeTsMs(attempt.startedAt) ?? maybeTsMs(run.startedAt),
+		maybeTsMs(attempt.finishedAt) ?? maybeTsMs(run.finishedAt),
+		nowMs,
+	);
 	const logs = useQueryLogs({
 		workspaceId,
 		environmentId,
@@ -68,39 +67,30 @@ function AttemptLogs({
 		order: LogOrder.OLDEST_FIRST,
 		limit: LOG_LINES,
 	});
-	const href = logsHref(attempt.podName, from, to);
 	return (
-		<div className="flex min-w-0 flex-col gap-2">
-			<div
-				aria-label={`Logs of ${attempt.podName}`}
-				className="flex max-h-[360px] min-w-0 flex-col overflow-auto rounded-lg bg-panel p-3 font-mono text-[11.5px] leading-normal"
-			>
-				{logs.isLoading && <span className="text-fg3">Loading…</span>}
-				{!logs.isLoading && logs.entries.length === 0 && (
-					<span className="text-fg3">{logs.error === null ? "No logs for this attempt" : "Failed to load logs"}</span>
-				)}
-				{logs.entries.map((entry, i) => {
-					const ms = maybeTsMs(entry.timestamp);
-					return (
-						<div
-							key={`${String(ms)}-${i.toString()}`}
-							className="grid grid-cols-[62px_72px_minmax(0,1fr)] items-baseline gap-2.5 py-[3px]"
-						>
-							<span className="text-fg3">{ms === undefined ? "" : formatClock(ms, false, pref)}</span>
-							<span>
-								<LevelBadge level={logLevel(entry.level)} />
-							</span>
-							<span className="[overflow-wrap:anywhere] whitespace-pre-wrap">{entry.body}</span>
-						</div>
-					);
-				})}
-			</div>
-			{href !== undefined && (
-				<Button variant="outline" size="sm" className="self-start" nativeButton={false} render={<Link to={href} />}>
-					<ScrollTextIcon />
-					Open in Logs
-				</Button>
+		<div
+			aria-label={`Logs of ${attempt.podName}`}
+			className="flex max-h-[360px] min-w-0 flex-col overflow-auto rounded-lg bg-panel p-3 font-mono text-[11.5px] leading-normal"
+		>
+			{logs.isLoading && <span className="text-fg3">Loading…</span>}
+			{!logs.isLoading && logs.entries.length === 0 && (
+				<span className="text-fg3">{logs.error === null ? "No logs for this attempt" : "Failed to load logs"}</span>
 			)}
+			{logs.entries.map((entry, i) => {
+				const ms = maybeTsMs(entry.timestamp);
+				return (
+					<div
+						key={`${String(ms)}-${i.toString()}`}
+						className="grid grid-cols-[62px_72px_minmax(0,1fr)] items-baseline gap-2.5 py-[3px]"
+					>
+						<span className="text-fg3">{ms === undefined ? "" : formatClock(ms, false, pref)}</span>
+						<span>
+							<LevelBadge level={logLevel(entry.level)} />
+						</span>
+						<span className="[overflow-wrap:anywhere] whitespace-pre-wrap">{entry.body}</span>
+					</div>
+				);
+			})}
 		</div>
 	);
 }
@@ -123,7 +113,7 @@ function RunBody({
 	nowMs: number;
 	canWrite: boolean;
 	canceling: boolean;
-	logsHref: (pod: string, from: number, to: number) => string | undefined;
+	logsHref: (runId: string, from: number, to: number) => string | undefined;
 	onCancel: (runId: string) => void;
 }) {
 	const pref = useTimePreferences();
@@ -134,6 +124,8 @@ function RunBody({
 	};
 	const duration = runDurationMs(run, nowMs);
 	const attempt = run.attempts.find((a) => a.podName === picked) ?? run.attempts.at(-1);
+	const runWindow = logWindow(maybeTsMs(run.startedAt), maybeTsMs(run.finishedAt), nowMs);
+	const href = logsHref(run.id, runWindow.from, runWindow.to);
 	return (
 		<SheetBody>
 			<dl className="m-0 shrink-0 text-[13px]">
@@ -230,8 +222,13 @@ function RunBody({
 						attempt={attempt}
 						run={run}
 						nowMs={nowMs}
-						logsHref={logsHref}
 					/>
+					{href !== undefined && (
+						<Button variant="outline" size="sm" className="self-start" nativeButton={false} render={<Link to={href} />}>
+							<ScrollTextIcon />
+							Open in Logs
+						</Button>
+					)}
 				</section>
 			)}
 		</SheetBody>
@@ -258,7 +255,7 @@ export function CronRunSheet({
 	nowMs: number;
 	canWrite: boolean;
 	canceling: boolean;
-	logsHref: (pod: string, from: number, to: number) => string | undefined;
+	logsHref: (runId: string, from: number, to: number) => string | undefined;
 	onCancel: (runId: string) => void;
 	onClose: () => void;
 }) {
