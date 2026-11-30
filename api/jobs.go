@@ -48,6 +48,8 @@ func (t telemetry) riverMiddleware() *otelriver.Middleware {
 const (
 	purgeRequestTimeout = 30 * time.Second
 	purgeWorkers        = 4
+	// rescueStuckJobsAfter retries a job whose replica stopped mid-run, once its own timeout has also passed.
+	rescueStuckJobsAfter = 2 * time.Minute
 )
 
 // purgeTransport traces each purge call on the API's tracer provider and sends its trace context.
@@ -59,35 +61,44 @@ func (t telemetry) purgeTransport() http.RoundTripper {
 	return otelhttp.NewTransport(http.DefaultTransport, options...)
 }
 
-// newJobs returns the River client that runs the API's background jobs and the purge queue that
-// inserts into it, or neither without an observability proxy.
+// newJobs returns the River client that runs workers' jobs, the periodic jobs and the telemetry purges, and
+// the purge queue that inserts into it, which is nil without an observability proxy.
 func newJobs(
 	cfg PurgeConfig,
 	softStopTimeout time.Duration,
 	pool *pgxpool.Pool,
 	signer ingesttoken.Signer,
 	otel telemetry,
+	workers *river.Workers,
+	periodic []*river.PeriodicJob,
 ) (*river.Client[pgx.Tx], *purge.Queue, error) {
 	if cfg.URL == "" {
 		slog.Warn(
 			"LOCO_OBS_PROXY_URL is not set; deleting resources, workspaces and organizations keeps their telemetry",
 		)
-		return nil, nil, nil
+	} else {
+		httpClient := &http.Client{Timeout: purgeRequestTimeout, Transport: otel.purgeTransport()}
+		transport := connecthttp.NewTransport(httpClient, cfg.URL)
+		proxy := telemetryv1connect.NewTelemetryServiceClient(connect.NewClient(transport))
+		river.AddWorker(workers, purge.NewWorker(proxy, signer))
 	}
-	httpClient := &http.Client{Timeout: purgeRequestTimeout, Transport: otel.purgeTransport()}
-	transport := connecthttp.NewTransport(httpClient, cfg.URL)
-	proxy := telemetryv1connect.NewTelemetryServiceClient(connect.NewClient(transport))
-	workers := river.NewWorkers()
-	river.AddWorker(workers, purge.NewWorker(proxy, signer))
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
-		Logger:          slog.Default(),
-		Middleware:      []rivertype.Middleware{otel.riverMiddleware()},
-		Queues:          map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: purgeWorkers}},
-		SoftStopTimeout: softStopTimeout,
-		Workers:         workers,
+		Logger:       slog.Default(),
+		Middleware:   []rivertype.Middleware{otel.riverMiddleware()},
+		PeriodicJobs: periodic,
+		Queues: map[string]river.QueueConfig{
+			river.QueueDefault: {MaxWorkers: purgeWorkers},
+			periodicQueue:      {MaxWorkers: len(periodic)},
+		},
+		RescueStuckJobsAfter: rescueStuckJobsAfter,
+		SoftStopTimeout:      softStopTimeout,
+		Workers:              workers,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("create job queue: %w", err)
+	}
+	if cfg.URL == "" {
+		return client, nil, nil
 	}
 	return client, purge.NewQueue(client, cfg.Delay), nil
 }

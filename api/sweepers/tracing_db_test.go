@@ -1,52 +1,57 @@
 package sweepers
 
 import (
-	"slices"
+	"context"
 	"testing"
+	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/team-loco/loco/api/pkg/tracingtest"
 )
 
 const testImageRetention = 1
 
-func requireRootSweepSpan(t *testing.T, recorder *tracetest.SpanRecorder, name string) {
-	t.Helper()
-	var root sdktrace.ReadOnlySpan
-	for _, span := range recorder.Ended() {
-		if span.Name() == name {
-			root = span
-		}
+func TestEverySweepRecordsASpanUnderTheJob(t *testing.T) {
+	for name, tc := range map[string]struct {
+		span string
+		run  func(t *testing.T) func(context.Context) error
+	}{
+		"source": {sourceSweepSpan, func(t *testing.T) func(context.Context) error {
+			t.Helper()
+			return newSweepFixture(t).sweeper.Run
+		}},
+		"image": {imageSweepSpan, func(t *testing.T) func(context.Context) error {
+			t.Helper()
+			return newImageSweepFixture(t, testImageRetention).sweeper.Run
+		}},
+		"registry": {registrySweepSpan, func(t *testing.T) func(context.Context) error {
+			t.Helper()
+			return NewRegistrySweeper(newFixture(t).pool).Run
+		}},
+		"placement window": {placementWindowSweepSpan, func(t *testing.T) func(context.Context) error {
+			t.Helper()
+			return NewPlacementWindowSweeper(newFixture(t).pool).Run
+		}},
+		"cluster silence": {clusterSilenceSweepSpan, func(t *testing.T) func(context.Context) error {
+			t.Helper()
+			return NewClusterSilenceSweeper(newFixture(t).pool, time.Minute).Run
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			recorder := tracingtest.Record(t)
+			run := tc.run(t)
+			job := tracingtest.StartParent(t)
+			if err := run(job); err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			want := trace.SpanContextFromContext(job).SpanID()
+			for _, span := range recorder.Ended() {
+				if span.Name() == tc.span && span.Parent().SpanID() == want {
+					return
+				}
+			}
+			t.Fatalf("no %s span under the job span", tc.span)
+		})
 	}
-	if root == nil {
-		t.Fatalf("no %s span", name)
-	}
-	if root.Parent().IsValid() {
-		t.Fatalf("%s span has parent %v", name, root.Parent())
-	}
-	ran := attribute.Bool(sweepRanAttr, true)
-	if !slices.Contains(root.Attributes(), ran) {
-		t.Fatalf("%s attributes = %v, want %v", name, root.Attributes(), ran)
-	}
-}
-
-func TestSourceSweepRecordsARootSpan(t *testing.T) {
-	recorder := tracingtest.Record(t)
-	f := newSweepFixture(t)
-	if _, err := f.sweeper.tracedSweep(f.ctx); err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	requireRootSweepSpan(t, recorder, sourceSweepSpan)
-}
-
-func TestImageSweepRecordsARootSpan(t *testing.T) {
-	recorder := tracingtest.Record(t)
-	f := newImageSweepFixture(t, testImageRetention)
-	if _, err := f.sweeper.tracedSweep(f.ctx); err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	requireRootSweepSpan(t, recorder, imageSweepSpan)
 }

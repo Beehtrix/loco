@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/team-loco/loco/api/db/dbtest"
 	"github.com/team-loco/loco/api/events"
 	genDb "github.com/team-loco/loco/api/gen/db"
@@ -190,18 +192,20 @@ func TestObserveStoresTheCallersTraceparent(t *testing.T) {
 	}
 }
 
-func TestRetentionRunRecordsARootSpan(t *testing.T) {
+func TestRetentionSpanIsAChildOfTheJobSpan(t *testing.T) {
 	recorder := tracingtest.Record(t)
 	pool := dbtest.NewPool(t)
 	q := genDb.New(pool)
-	request := tracingtest.StartParent(t)
-	events.DeleteExpired(request, q, time.Hour)
+	job := tracingtest.StartParent(t)
+	if err := events.DeleteExpired(job, q, time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	ended := recorder.Ended()
 	if len(ended) != 1 || ended[0].Name() != "events.retention" {
 		t.Fatalf("ended spans = %d, want the retention span", len(ended))
 	}
-	if ended[0].Parent().IsValid() {
-		t.Fatalf("retention span has parent %v", ended[0].Parent())
+	if want := trace.SpanContextFromContext(job).SpanID(); ended[0].Parent().SpanID() != want {
+		t.Fatalf("retention span parent = %v, want the job span %v", ended[0].Parent().SpanID(), want)
 	}
 }
 
@@ -224,7 +228,9 @@ func TestDeleteExpiredRemovesEveryBatchAndSparesRecentEvents(t *testing.T) {
 			t.Fatal(publishErr)
 		}
 	}
-	events.DeleteExpired(t.Context(), q, time.Hour)
+	if err = events.DeleteExpired(t.Context(), q, time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	var left int
 	if err = pool.QueryRow(t.Context(), "SELECT count(*) FROM events").Scan(&left); err != nil || left != 1 {
 		t.Fatalf("events left = %d (%v), want the recent one", left, err)
@@ -247,7 +253,9 @@ func TestEventRetentionNeverDeletesAuditRecords(t *testing.T) {
 	if err := events.Publish(t.Context(), pool); err != nil {
 		t.Fatal(err)
 	}
-	events.DeleteExpired(t.Context(), q, time.Hour)
+	if err := events.DeleteExpired(t.Context(), q, time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	var records, remaining int
 	if err := pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM audit_log), (SELECT count(*) FROM events)`).
 		Scan(&records, &remaining); err != nil {
