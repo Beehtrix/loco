@@ -42,8 +42,26 @@ test("literal Unicode paths remain separate across regions and percentiles", () 
 			p95Millis: 90,
 		}),
 	];
-	const series = pathLatencySeries(buckets, "p95", regionalColors(["a", "b"]));
+	const series = pathLatencySeries(buckets, "p95");
 	expect(series.map((s) => s.points[0]?.v)).toEqual([50, 90]);
 	expect(new Set(series.map((s) => s.key)).size).toBe(2);
 	expect(series[0]?.name).toBe("/café/123 · a");
+});
+
+test("path colors distinguish paths while line styles distinguish regions", () => {
+	const buckets = [
+		create(RequestMetricBucketSchema, { path: "/products", region: "a" }),
+		create(RequestMetricBucketSchema, { path: "/cart", region: "a" }),
+		create(RequestMetricBucketSchema, { path: "/products", region: "b" }),
+	];
+	const series = pathLatencySeries(buckets, "p95");
+	expect(pathLatencySeries(buckets.slice(0, 1), "p95")[0]?.color).toBe(series[1]?.color);
+	const manyPaths = Array.from({ length: 9 }, (_, i) =>
+		create(RequestMetricBucketSchema, { path: `/path/${String(i)}`, region: "a" }),
+	);
+	expect(new Set(pathLatencySeries(manyPaths, "p95").map((s) => s.color)).size).toBe(9);
+	expect(series[0]?.color).not.toBe(series[1]?.color);
+	expect(series[1]?.color).toBe(series[2]?.color);
+	expect(series[1]?.dash).not.toBe(series[2]?.dash);
+	expect(pathLatencySeries(buckets.toReversed(), "p95")).toEqual(series);
 });
