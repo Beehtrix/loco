@@ -1,7 +1,7 @@
 import { useQuery as useRpcQuery } from "@connectrpc/connect-query";
 import { toast } from "@/lib/toast";
 import { ChevronDownIcon, ChevronRightIcon, ClipboardPasteIcon, InfoIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { cn } from "@/lib/utils";
 import { useQueryState } from "nuqs";
@@ -108,6 +108,7 @@ export function NewService({
 	const store = useDrafts(orgId, workspaceId, env?.id);
 	const [image, setImage] = useState("");
 	const [editedName, setEditedName] = useState<string | null>(null);
+	const continuedRef = useRef(false);
 	const taken = useTakenKeys(orgId, workspaceId, store.drafts);
 	const name = editedName ?? nameFromImage(image, new Set([...taken.names, ...taken.slugs]));
 	return (
@@ -117,7 +118,13 @@ export function NewService({
 				if (!open) onClose();
 			}}
 		>
-			<DialogContent title="New resource" titleClassName="text-[20px] font-normal tracking-[-0.02em]" size="form" top>
+			<DialogContent
+				title="New resource"
+				titleClassName="text-[20px] font-normal tracking-[-0.02em]"
+				size="form"
+				top
+				finalFocus={() => !continuedRef.current}
+			>
 				<ImageStep
 					orgId={orgId}
 					workspaceId={workspaceId}
@@ -138,8 +145,10 @@ export function NewService({
 							createdMs: Date.now(),
 							edits: {},
 						};
-						if (store.create(draft)) onCreated(id);
-						else toast.error("Couldn't save the draft in this browser");
+						if (store.create(draft)) {
+							continuedRef.current = true;
+							onCreated(id);
+						} else toast.error("Couldn't save the draft in this browser");
 					}}
 				/>
 			</DialogContent>
@@ -487,13 +496,15 @@ function CollapsibleRow({
 	children: ReactNode;
 }) {
 	return (
-		<Collapsible open={open} onOpenChange={onOpenChange} className="flex flex-col gap-3">
+		<Collapsible open={open} onOpenChange={onOpenChange} className="flex flex-col">
 			<CollapsibleTrigger className="flex min-h-6 w-full items-center gap-2.5 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-fg3 focus-visible:outline-none">
 				<span className="text-[14px] font-medium">{title}</span>
 				<span className="min-w-0 flex-1 truncate text-[12.5px] text-fg3">{summary}</span>
 				{open ? <ChevronDownIcon className="size-3.5 text-fg3" /> : <ChevronRightIcon className="size-3.5 text-fg3" />}
 			</CollapsibleTrigger>
-			<CollapsibleContent className="flex flex-col gap-3">{children}</CollapsibleContent>
+			<CollapsibleContent className="overflow-hidden [--radix-collapsible-content-height:var(--collapsible-panel-height)] motion-safe:transition-opacity motion-safe:duration-180 motion-safe:data-open:animate-collapsible-down motion-safe:data-closed:animate-collapsible-up motion-safe:data-starting-style:opacity-0 motion-safe:data-ending-style:opacity-0">
+				<div className="flex flex-col gap-3 pt-3">{children}</div>
+			</CollapsibleContent>
 		</Collapsible>
 	);
 }
@@ -648,6 +659,7 @@ function ServiceForm({
 						}
 					>
 						<Input
+							autoFocus
 							value={image}
 							className="font-mono"
 							autoComplete="off"
@@ -765,13 +777,12 @@ function ServiceForm({
 										<InfoIcon className="size-3.5" />
 									</PopoverTrigger>
 									<PopoverContent side="top" align="start" aria-label="Container port" className="w-64 text-[12.5px]">
-										The port your application listens on inside the container. Internal addresses use port 80 and are
-										reachable within the same environment and cluster.
+										The port your application listens on inside the container.
 									</PopoverContent>
 								</Popover>
 							}
 							error={shown(errors.port, "port") ?? apiError("port")}
-							className="w-[110px] max-w-full [&>span]:justify-start [&>span]:gap-1.5"
+							className="w-[110px] max-w-full [&>span]:items-center [&>span]:justify-start [&>span]:gap-1.5"
 						>
 							<Input
 								value={form.port}
