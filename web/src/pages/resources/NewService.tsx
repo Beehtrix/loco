@@ -10,7 +10,12 @@ import type { DefaultServiceConfig } from "@gen/loco/config/v1/config_pb";
 import { listAppDomains } from "@gen/loco/domain/v1/domain-DomainService_connectquery";
 import type { AppDomain } from "@gen/loco/domain/v1/domain_pb";
 import type { Environment } from "@gen/loco/environment/v1/environment_pb";
-import { listRegions } from "@gen/loco/resource/v1/resource-ResourceService_connectquery";
+import { listSecrets } from "@gen/loco/secret/v1/secret-SecretService_connectquery";
+import { listResourceOutputs, listRegions } from "@gen/loco/resource/v1/resource-ResourceService_connectquery";
+import { useOrgWorkspace } from "@/context/ContextProvider";
+import { VariableReferenceInput } from "@/components/VariableReferenceInput";
+import { referenceGroups } from "@/pages/resource/variables";
+import { secretsPath, withEnv } from "@/lib/routes";
 import type { RegionInfo } from "@gen/loco/resource/v1/resource_pb";
 import { Scope } from "@gen/loco/token/v1/token_pb";
 
@@ -834,6 +839,7 @@ function ServiceForm({
 				</CollapsibleRow>
 
 				<EnvSection
+					env={env}
 					open={varsOpen}
 					onOpenChange={setVarsOpen}
 					rows={form.vars}
@@ -899,16 +905,33 @@ function FooterError({ blocker, deployError }: { blocker: ReactNode; deployError
 }
 
 function EnvSection({
+	env,
 	rows,
 	open,
 	onOpenChange,
 	onChange,
 }: {
+	env: Environment;
 	rows: EnvRow[];
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onChange: (rows: EnvRow[]) => void;
 }) {
+	const { activeOrgId, activeWorkspaceId } = useOrgWorkspace();
+	const scopes = useMyScopes();
+	const canReadWorkspace = scopes.workspaceLevel(activeOrgId ?? "", activeWorkspaceId ?? "") >= scopeLevel(Scope.READ);
+	const enabled = env.id !== "" && canReadWorkspace;
+	const secrets = useRpcQuery(listSecrets, { environmentId: env.id }, { enabled });
+	const outputs = useRpcQuery(listResourceOutputs, { environmentId: env.id }, { enabled });
+	const references = {
+		environment: env.name,
+		manageHref: withEnv(secretsPath(activeOrgId ?? "", activeWorkspaceId ?? ""), env.slug),
+		groups: referenceGroups(
+			env.name,
+			(secrets.data?.secrets ?? []).map(({ name }) => name),
+			outputs.data?.resources ?? [],
+		),
+	};
 	const rowErrors = envRowErrors(rows);
 	const [pasteOpen, setPasteOpen] = useState(false);
 	const [pasteText, setPasteText] = useState("");
@@ -987,8 +1010,12 @@ function EnvSection({
 									rowError !== undefined && "bg-bad-bg",
 								)}
 							>
-								<span className="flex min-w-0 items-center border-r border-line">
-									<Input
+								<span className="min-w-0 border-r border-line">
+									<VariableReferenceInput
+										references={references}
+										onReference={(key, value) => {
+											update(r.id, { key, value: r.value || value });
+										}}
 										autoFocus={r.id === focusId}
 										value={r.key}
 										placeholder="KEY"
@@ -996,20 +1023,21 @@ function EnvSection({
 										autoComplete="off"
 										spellCheck={false}
 										className={ENV_CELL}
-										onChange={(e) => {
-											update(r.id, { key: e.target.value });
+										onValue={(key) => {
+											update(r.id, { key });
 										}}
 									/>
 								</span>
-								<Input
+								<VariableReferenceInput
+									references={references}
 									value={r.value}
-									placeholder="value"
+									placeholder="value or ${{ secrets.NAME }}"
 									aria-label={`Value of ${label}`}
 									autoComplete="off"
 									spellCheck={false}
 									className={ENV_CELL}
-									onChange={(e) => {
-										update(r.id, { value: e.target.value });
+									onValue={(value) => {
+										update(r.id, { value });
 									}}
 								/>
 								<Button

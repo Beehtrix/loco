@@ -1,5 +1,5 @@
 import { useQuery } from "@connectrpc/connect-query";
-import { CheckIcon, CopyIcon, LinkIcon, PlusIcon, Trash2Icon, Undo2Icon, UploadIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, PlusIcon, Trash2Icon, Undo2Icon, UploadIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { listResourceOutputs } from "@gen/loco/resource/v1/resource-ResourceService_connectquery";
@@ -8,20 +8,11 @@ import type { ConnectError } from "@connectrpc/connect";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { listSecrets } from "@gen/loco/secret/v1/secret-SecretService_connectquery";
 
+import { VariableReferenceInput, type ReferenceOptions } from "@/components/VariableReferenceInput";
 import { Badge } from "@/components/design/Badge";
 import { Button } from "@/components/design/Button";
-import {
-	Command,
-	CommandEmpty,
-	CommandGroup,
-	CommandInput,
-	CommandItem,
-	CommandList,
-} from "@/components/design/Command";
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogFooter } from "@/components/design/Dialog";
 import { InlineCode, InlineCodeList } from "@/components/design/InlineCode";
-import { Input } from "@/components/design/Input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/design/Popover";
 import { Skeleton } from "@/components/design/Skeleton";
 import { Textarea } from "@/components/design/Textarea";
 import { useOrgWorkspace } from "@/context/ContextProvider";
@@ -35,7 +26,7 @@ import { cn } from "@/lib/utils";
 
 import { addedProblems, type AddedVariable, type SettingsDraft } from "./settings-draft";
 import { SettingsBlock } from "./SettingsSections";
-import { referenceKey, referenceOf, resolveReferences, type ReferenceContext, type Resolution } from "./variables";
+import { referenceGroups, referenceOf, resolveReferences, type ReferenceContext, type Resolution } from "./variables";
 
 const ROW =
 	"grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 border-b border-line py-2 pr-2.5 pl-3.5 last:border-b-0 md:grid-cols-[minmax(150px,0.7fr)_minmax(0,1.5fr)_72px]";
@@ -125,71 +116,6 @@ function ImportDialog({
 	);
 }
 
-interface PickItem {
-	name: string;
-	value: string;
-	key: string;
-	ref: string;
-}
-
-function ReferencePicker({
-	groups,
-	manageHref,
-	environment,
-	onPick,
-}: {
-	groups: { title: string; items: PickItem[] }[];
-	manageHref: string;
-	environment: string;
-	onPick: (item: PickItem) => void;
-}) {
-	const [open, setOpen] = useState(false);
-	return (
-		<Popover open={open} onOpenChange={setOpen}>
-			<PopoverTrigger render={<Button variant="outline" size="sm" />}>
-				<LinkIcon />
-				Add reference
-			</PopoverTrigger>
-			<PopoverContent
-				align="end"
-				aria-label="Add a reference"
-				className="flex max-h-[420px] w-[min(400px,calc(100vw-32px))] flex-col overflow-hidden p-0"
-			>
-				<Command>
-					<CommandInput compact placeholder="Search secrets and resources" aria-label="Search secrets and resources" />
-					<CommandList className="p-1.5">
-						<CommandEmpty>Nothing matches.</CommandEmpty>
-						{groups.map((group) => (
-							<CommandGroup key={group.title} heading={group.title}>
-								{group.items.map((item) => (
-									<CommandItem
-										key={item.ref}
-										value={item.name}
-										className="h-7.5 justify-between gap-3 text-[12.5px]"
-										onSelect={() => {
-											onPick(item);
-											setOpen(false);
-										}}
-									>
-										<span className="font-mono">{item.name}</span>
-										<span className="min-w-0 truncate font-mono text-[11.5px] text-fg3">{item.value}</span>
-									</CommandItem>
-								))}
-							</CommandGroup>
-						))}
-					</CommandList>
-				</Command>
-				<Link
-					to={manageHref}
-					className="block border-t border-line px-3.5 py-[9px] text-[12.5px] text-fg2 no-underline hover:text-foreground"
-				>
-					Manage secrets in <InlineCode>{environment}</InlineCode>
-				</Link>
-			</PopoverContent>
-		</Popover>
-	);
-}
-
 function VariableRow({
 	name,
 	value,
@@ -201,7 +127,11 @@ function VariableRow({
 	onName,
 	onValue,
 	onRemove,
+	references,
+	onReference,
 }: {
+	references: ReferenceOptions;
+	onReference?: ((key: string, value: string) => void) | undefined;
 	name: string;
 	value: string;
 	fresh: boolean;
@@ -217,7 +147,9 @@ function VariableRow({
 	return (
 		<div className={ROW}>
 			<div className="col-span-2 flex flex-col gap-1 md:col-span-1">
-				<Input
+				<VariableReferenceInput
+					references={references}
+					onReference={onReference}
 					aria-label={`Name of ${label}`}
 					className={cn(CELL, "font-medium", removed && "text-fg3 line-through")}
 					value={name}
@@ -226,12 +158,15 @@ function VariableRow({
 					autoComplete="off"
 					readOnly={onName === undefined || !editable || removed}
 					aria-invalid={problem !== undefined}
-					onChange={(e) => onName?.(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_"))}
+					onValue={(nextName) => {
+						onName?.(nextName.toUpperCase().replace(/[^A-Z0-9_]/g, "_"));
+					}}
 				/>
 				{problem !== undefined && <span className="text-[12px] text-bad-fg">{problem}</span>}
 			</div>
 			<div className="flex min-w-0 flex-col gap-1">
-				<Input
+				<VariableReferenceInput
+					references={references}
 					aria-label={`Value of ${label}`}
 					className={cn(CELL, (!editable || removed) && "bg-panel text-fg2")}
 					value={value}
@@ -239,9 +174,7 @@ function VariableRow({
 					spellCheck={false}
 					autoComplete="off"
 					readOnly={!editable || removed}
-					onChange={(e) => {
-						onValue(e.target.value);
-					}}
+					onValue={onValue}
 				/>
 				{resolution !== null && !removed && (
 					<span className={cn("pl-0.5 font-mono text-[11.5px] break-all", RESOLUTION_TONE[resolution.tone])}>
@@ -386,26 +319,9 @@ export function VariablesSection({
 		),
 	};
 	const me = resources.find((resource) => resource.resourceId === resourceId);
-	const groups = [
-		{
-			title: `Secrets in ${environmentName}`,
-			items: secretNames.map((name) => ({ name, value: "secret", key: name, ref: referenceOf("secrets", name) })),
-		},
-		...resources
-			.filter((resource) => resource.resourceId !== resourceId)
-			.map((resource) => ({
-				title: resource.resourceSlug,
-				items: resource.outputs
-					.filter((output) => output.builtIn)
-					.map((output) => ({
-						name: `${resource.resourceSlug}.${output.key}`,
-						value: output.value,
-						key: referenceKey(resource.resourceSlug, output.key),
-						ref: referenceOf(resource.resourceSlug, output.key),
-					})),
-			})),
-	].filter((group) => group.items.length > 0);
+	const groups = referenceGroups(environmentName, secretNames, resources, resourceId);
 
+	const references = { groups, environment: environmentName, manageHref: secretsHref };
 	const taken = new Set([...Object.keys(current), ...added.map((row) => row.key)]);
 	const addRow = (key: string, value: string) => {
 		onChange({ added: [...added, { id: newId(), key, value }] });
@@ -451,14 +367,6 @@ export function VariablesSection({
 							<UploadIcon />
 							Import .env
 						</Button>
-						<ReferencePicker
-							groups={groups}
-							environment={environmentName}
-							manageHref={secretsHref}
-							onPick={(item) => {
-								addRow(taken.has(item.key) ? `${item.key}_2` : item.key, item.ref);
-							}}
-						/>
 						<Button
 							variant="outline"
 							size="sm"
@@ -512,6 +420,7 @@ export function VariablesSection({
 					const shown = stagedEnv[name] ?? value;
 					return (
 						<VariableRow
+							references={references}
 							key={name}
 							name={name}
 							value={shown}
@@ -534,6 +443,10 @@ export function VariablesSection({
 				})}
 				{added.map((row) => (
 					<VariableRow
+						references={references}
+						onReference={(key, value) => {
+							updateAdded(row.id, { key, value: row.value || value });
+						}}
 						key={row.id}
 						name={row.key}
 						value={row.value}
