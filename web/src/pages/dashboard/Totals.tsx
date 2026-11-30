@@ -22,7 +22,7 @@ import {
 } from "@/lib/traffic";
 import { stepSeconds } from "@/lib/obs-time";
 import { DAY_MS, msToTimestamp } from "@/lib/time";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, InfoIcon } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router";
 
@@ -32,6 +32,9 @@ import { DeployMarkers } from "@/components/design/DeployMarkers";
 import { PartialError } from "@/components/design/ErrorState";
 import { SoonTag } from "@/components/design/SoonTag";
 import { Sparkline } from "@/components/design/Sparkline";
+import { Button } from "@/components/design/Button";
+import { Section } from "@/components/design/Page";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/design/Popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/design/ToggleGroup";
 import { useMultiTenant } from "@/hooks/useMultiTenant";
 import { deployMarkers, MARKER_NAMES } from "@/lib/deployMarkers";
@@ -409,6 +412,26 @@ function TrafficCard({
 	return (
 		<StatCard
 			label={spec.label}
+			corner={
+				<Popover>
+					<PopoverTrigger
+						render={
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-xs"
+								className="size-4"
+								aria-label={`About ${spec.label}`}
+							/>
+						}
+					>
+						<InfoIcon className="size-3.5" />
+					</PopoverTrigger>
+					<PopoverContent side="top" align="end" aria-label={`About ${spec.label}`} className="w-64 text-[12.5px]">
+						Measures public traffic from the internet.
+					</PopoverContent>
+				</Popover>
+			}
 			ariaLabel={state === "loading" ? `${spec.label}: loading` : `${spec.label}: ${shown}, ${comparison}`}
 			breakdown={
 				state === "ready" && names !== undefined && rows.length > 0 && total !== undefined ? (
@@ -521,13 +544,11 @@ export function Totals({
 	const metricsHref = observabilityPath(orgId, workspaceId, "metrics", { env: envName, range: spanMs });
 	const sizeHref = `${resourcesPath(orgId, workspaceId)}?${new URLSearchParams({ env: envName, sort: "size.desc" }).toString()}`;
 	return (
-		<div className="flex flex-col gap-3">
-			<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-				<p className="m-0 flex flex-wrap items-baseline gap-x-2 text-[12.5px] text-fg3">
-					<span className="text-[13px]">Public traffic</span>
-					<span>Requests from the internet</span>
-				</p>
-				<div className="ml-auto flex items-center gap-2">
+		<Section
+			title="Overview"
+			card={false}
+			actions={
+				<>
 					<ToggleGroup
 						variant="segmented"
 						aria-label="Time range"
@@ -544,8 +565,9 @@ export function Totals({
 						))}
 					</ToggleGroup>
 					{actions}
-				</div>
-			</div>
+				</>
+			}
+		>
 			{traffic.error !== null && (
 				<PartialError
 					title="Couldn’t load metrics"
@@ -592,6 +614,6 @@ export function Totals({
 					moreHref={sizeHref}
 				/>
 			</section>
-		</div>
+		</Section>
 	);
 }

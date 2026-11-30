@@ -89,6 +89,15 @@ with session(out) as browser:
         ),
     ):
         page.goto(f"{base}?env=production")
+    expect(page.get_by_role("heading", name="Overview", exact=True)).to_be_visible()
+    for label in ("Requests", "Errors", "Bandwidth out"):
+        card = page.get_by_role("group", name=re.compile(rf"^{label}: "))
+        info = card.get_by_role("button", name=f"About {label}", exact=True)
+        info.click()
+        expect(
+            page.get_by_role("dialog", name=f"About {label}", exact=True)
+        ).to_be_visible()
+        info.press("Escape")
     ranges = page.get_by_role("group", name="Time range", exact=True)
     expect(ranges.get_by_role("button")).to_have_text(["24h", "7d", "30d"])
     with expect_rpc(
