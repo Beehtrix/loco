@@ -18,6 +18,8 @@ import { durationLabel, spanError, spanStart, spanStatus, type TraceSummary } fr
 import { useTraceResources } from "./TraceColors";
 import { attributeGroups, spanAttributes, ATTRIBUTE_TABS } from "./attributes";
 
+type DetailFilter = { key: string; value: string };
+
 export function SpanPanel({
 	trace,
 	selected,
@@ -37,7 +39,7 @@ export function SpanPanel({
 }) {
 	const timePref = useTimePreferences();
 	const { color, selfTime } = useTraceResources();
-	const { tokens, text, setQuery, installation } = useObs();
+	const { tokens, text, setQuery, installation, resourceById } = useObs();
 	const [, setOpen] = useQueryStates({ trace: parseAsString, span: parseAsString });
 	// Filtering closes the drawer so the trace list shows the result.
 	const filter = (neg: boolean, key: string, value: string) => {
@@ -61,8 +63,20 @@ export function SpanPanel({
 	const parent = trace.spans.find((span) => span.spanId === selected.parentSpanId);
 	const share =
 		trace.duration === 0n ? 100 : Math.round((Number(selected.durationNanos) / Number(trace.duration)) * 100);
-	const facts: { label: string; value: ReactNode; sub?: string; mono?: boolean }[] = [
-		{ label: installation ? "Component" : "Resource", value: label(selected), mono: false },
+	const resource = resourceById.get(selected.resourceId);
+	const resourceFilter: DetailFilter | undefined = installation
+		? selected.serviceName === ""
+			? undefined
+			: { key: "component", value: selected.serviceName }
+		: resource && { key: "resource", value: resource.slug };
+	const facts: {
+		label: string;
+		value: ReactNode;
+		sub?: string;
+		mono?: boolean;
+		filter?: DetailFilter | undefined;
+	}[] = [
+		{ label: installation ? "Component" : "Resource", value: label(selected), mono: false, filter: resourceFilter },
 		{
 			label: "Duration",
 			value: durationLabel(selected.durationNanos),
@@ -110,7 +124,12 @@ export function SpanPanel({
 				<dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-3 rounded-lg border border-line bg-background px-3.5 py-3">
 					{facts.map((fact) => (
 						<div key={fact.label} className="flex min-w-0 flex-col gap-[3px]">
-							<dt className="text-[11.5px] text-fg3">{fact.label}</dt>
+							<dt className="flex items-center justify-between gap-1 text-[11.5px] text-fg3">
+								{fact.label}
+								{fact.filter !== undefined && (
+									<FilterActions field={fact.filter.key} value={fact.filter.value} onFilter={filter} />
+								)}
+							</dt>
 							<dd
 								className={cn(
 									"m-0 text-[13px] [overflow-wrap:anywhere]",
@@ -198,32 +217,7 @@ export function SpanPanel({
 																</dt>
 																<dd className="m-0 min-w-0 font-mono [overflow-wrap:anywhere]">{value}</dd>
 																<dd className="m-0 flex items-center gap-0.5">
-																	<Button
-																		variant="ghost"
-																		size="icon-sm"
-																		disabled={why !== null}
-																		title={why ?? "Only traces with this value"}
-																		aria-label={`Only traces with this value: ${key}`}
-																		className="size-5"
-																		onClick={() => {
-																			filter(false, key, value);
-																		}}
-																	>
-																		<PlusIcon className="size-3" />
-																	</Button>
-																	<Button
-																		variant="ghost"
-																		size="icon-sm"
-																		disabled={why !== null}
-																		title={why ?? "Hide traces with this value"}
-																		aria-label={`Hide traces with this value: ${key}`}
-																		className="size-5"
-																		onClick={() => {
-																			filter(true, key, value);
-																		}}
-																	>
-																		<MinusIcon className="size-3" />
-																	</Button>
+																	<FilterActions field={key} value={value} reason={why} onFilter={filter} />
 																</dd>
 															</div>
 														);
@@ -239,5 +233,38 @@ export function SpanPanel({
 				</Tabs>
 			</section>
 		</aside>
+	);
+}
+
+function FilterActions({
+	field,
+	value,
+	reason = null,
+	onFilter,
+}: {
+	field: string;
+	value: string;
+	reason?: string | null;
+	onFilter: (neg: boolean, key: string, value: string) => void;
+}) {
+	return (
+		<span className="flex gap-px text-fg2">
+			{[false, true].map((neg) => (
+				<Button
+					key={String(neg)}
+					variant="ghost"
+					size="icon-xs"
+					className="size-5 [&_svg]:size-3"
+					disabled={reason !== null}
+					title={reason ?? (neg ? "Hide this value" : "Only this value")}
+					aria-label={`${neg ? "Hide" : "Only"} traces with this value: ${field}`}
+					onClick={() => {
+						onFilter(neg, field, value);
+					}}
+				>
+					{neg ? <MinusIcon /> : <PlusIcon />}
+				</Button>
+			))}
+		</span>
 	);
 }

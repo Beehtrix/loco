@@ -1347,6 +1347,18 @@ with session(out) as browser:
     )
 
     context.route("**/loco.observability.v1.ObservabilityService/*Trace*", handle)
+    for action, query in (
+        ("Only", "@resource:checkout"),
+        ("Hide", "-@resource:checkout"),
+    ):
+        page.goto(state["ui_url"] + base + "&trace=" + trace)
+        with expect_rpc(
+            page, "ListTraces", lambda body, query=query: body.get("query") == query
+        ):
+            page.get_by_role("region", name="Span details").get_by_role(
+                "button", name=f"{action} traces with this value: resource", exact=True
+            ).click()
+        expect(page.get_by_role("dialog", name=root_name)).to_have_count(0)
     log_entries = [
         {
             "timestamp": stamp(0.000456),
