@@ -416,6 +416,24 @@ func TestImageSweepKeepsDigestsSharedWithKeptBuilds(t *testing.T) {
 	f.wantKept(t, old, rebuilt)
 }
 
+func TestImageSweepRecordsDeletionAfterRegistryConfirms(t *testing.T) {
+	t.Parallel()
+	f := newImageSweepFixture(t, 1)
+	old := f.succeeded(t)
+	f.succeeded(t)
+	f.registry.onDelete = func(digest string) {
+		build := f.build(t, uuid.MustParse(old.id))
+		if build.ImageDeletedAt != nil {
+			t.Errorf("image marked deleted before registry confirmed %s", digest)
+		}
+		if build.ImageDeletionStartedAt == nil {
+			t.Errorf("image deletion is not reserved before deleting %s", digest)
+		}
+	}
+	f.sweep(t)
+	f.wantDeleted(t, old)
+}
+
 func TestImageSweepRetriesFailedDeletes(t *testing.T) {
 	t.Parallel()
 	for name, failing := range map[string]func(sweptBuild) string{
@@ -429,25 +447,52 @@ func TestImageSweepRetriesFailedDeletes(t *testing.T) {
 			f.succeeded(t)
 			digest := failing(old)
 			f.registry.mu.Lock()
-			f.registry.deleteFails[digest] = 2
+			f.registry.deleteFails[digest] = 1
 			f.registry.mu.Unlock()
 
 			if result := f.sweep(t); result.ImagesDeleted != 0 {
 				t.Fatalf("deleted %d images while the registry failed, want 0", result.ImagesDeleted)
 			}
-			if !f.imageDeleted(t, old) {
-				t.Fatal("the image is not marked deleted, so a deploy could still pin it")
+			if f.imageDeleted(t, old) {
+				t.Fatal("the image is marked deleted while a registry delete failed")
+			}
+			if f.build(t, uuid.MustParse(old.id)).ImageDeletionStartedAt == nil {
+				t.Fatal("deletion intent was lost")
 			}
 			if !f.registry.has(f.repoPath, digest) {
 				t.Fatalf("the %s whose delete failed is gone", name)
 			}
 
-			if result := f.sweep(t); result.StaleTags == 0 {
-				t.Fatalf("sweep after the registry recovered = %+v, want the failed tags retried", result)
+			if result := f.sweep(t); result.ImagesDeleted != 1 {
+				t.Fatalf("sweep after the registry recovered = %+v, want one image deletion confirmed", result)
 			}
 			f.wantDeleted(t, old)
 		})
 	}
+}
+
+func TestImageSweepFinishesReservedDeletionAfterRetentionIncreases(t *testing.T) {
+	t.Parallel()
+	f := newImageSweepFixture(t, 1)
+	old := f.succeeded(t)
+	newest := f.succeeded(t)
+	f.registry.mu.Lock()
+	f.registry.deleteFails[old.image] = 1
+	f.registry.mu.Unlock()
+	if result := f.sweep(t); result.ImagesDeleted != 0 {
+		t.Fatalf("deleted %d images while the registry failed, want 0", result.ImagesDeleted)
+	}
+	build := f.build(t, uuid.MustParse(old.id))
+	if build.ImageDeletionStartedAt == nil || build.ImageDeletedAt != nil {
+		t.Fatal("failed deletion was not left reserved")
+	}
+
+	f.sweeper = f.newSweeper(2)
+	if result := f.sweep(t); result.ImagesDeleted != 1 {
+		t.Fatalf("deleted %d images after retention increased, want 1", result.ImagesDeleted)
+	}
+	f.wantDeleted(t, old)
+	f.wantKept(t, newest)
 }
 
 func TestImageSweepPurgesOrphanedRepositories(t *testing.T) {
@@ -690,7 +735,11 @@ func TestImageSweepKeepsADigestARebuildRecordsMidSweep(t *testing.T) {
 			old := f.succeededWith(t, oldImage, oldCache)
 			f.succeeded(t)
 			if c.retry {
-				_, err := f.pool.Exec(f.ctx, `UPDATE builds SET image_deleted_at = NOW() WHERE id = $1`, old.id)
+				_, err := f.pool.Exec(
+					f.ctx,
+					`UPDATE builds SET image_deletion_started_at = NOW(), image_deleted_at = NOW() WHERE id = $1`,
+					old.id,
+				)
 				if err != nil {
 					t.Fatalf("mark image deleted: %v", err)
 				}

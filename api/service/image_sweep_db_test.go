@@ -207,6 +207,9 @@ func TestDeployDoesNotWaitForAnImageDeleteInFlight(t *testing.T) {
 	if err := <-swept; err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
+	if !f.imageDeleted(t, old) {
+		t.Fatal("the image is not marked deleted after the sweep")
+	}
 }
 
 type tokenSweepRegistry struct {

@@ -151,7 +151,7 @@ func (s *ImageSweeper) deleteExpiredImages(ctx context.Context) (int, error) {
 	return deleted, nil
 }
 
-// deleteBuildImage marks the image deleted, then deletes its manifests; deleteStaleTags retries failures.
+// deleteBuildImage reserves the image before deletion and records confirmation after both deletes.
 func (s *ImageSweeper) deleteBuildImage(ctx context.Context, buildID uuid.UUID) (bool, error) {
 	var marked *genDb.ListDeletableBuildImagesRow
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -177,16 +177,11 @@ func (s *ImageSweeper) deleteBuildImage(ctx context.Context, buildID uuid.UUID) 
 		if len(rows) == 0 {
 			return nil
 		}
-		if _, markErr := qtx.MarkBuildImageDeleted(ctx, buildID); markErr != nil {
-			return fmt.Errorf("mark image deleted: %w", markErr)
+		if markErr := qtx.StartBuildImageDeletion(ctx, buildID); markErr != nil {
+			return fmt.Errorf("reserve image deletion: %w", markErr)
 		}
 		marked = &rows[0]
-		return audit.RecordSystem(ctx, qtx, audit.Action{
-			Name:       audit.BuildImageDeleted,
-			ResourceID: new(marked.ResourceID),
-			Target:     audit.Target{Type: events.SubjectBuild, ID: new(buildID)},
-			Data:       map[string]any{events.FieldImageDigest: marked.ImageDigest},
-		})
+		return nil
 	})
 	if err != nil || marked == nil {
 		return false, err
@@ -195,15 +190,27 @@ func (s *ImageSweeper) deleteBuildImage(ctx context.Context, buildID uuid.UUID) 
 	if err != nil {
 		return false, err
 	}
-	if _, err := s.deleteUnusedManifest(ctx, marked.ResourceID, path, marked.ImageDigest); err != nil {
-		return false, fmt.Errorf("delete image: %w", err)
-	}
 	if marked.CacheDigest != nil && *marked.CacheDigest != marked.ImageDigest {
-		if _, err := s.deleteUnusedManifest(ctx, marked.ResourceID, path, *marked.CacheDigest); err != nil {
-			return false, fmt.Errorf("delete cache: %w", err)
+		if _, cacheErr := s.deleteUnusedManifest(ctx, marked.ResourceID, path, *marked.CacheDigest); cacheErr != nil {
+			return false, fmt.Errorf("delete cache: %w", cacheErr)
 		}
 	}
-	return true, nil
+	if _, imageErr := s.deleteUnusedManifest(ctx, marked.ResourceID, path, marked.ImageDigest); imageErr != nil {
+		return false, fmt.Errorf("delete image: %w", imageErr)
+	}
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		qtx := genDb.New(tx)
+		if _, markErr := qtx.MarkBuildImageDeleted(ctx, buildID); markErr != nil {
+			return fmt.Errorf("mark image deleted: %w", markErr)
+		}
+		return audit.RecordSystem(ctx, qtx, audit.Action{
+			Name:       audit.BuildImageDeleted,
+			ResourceID: new(marked.ResourceID),
+			Target:     audit.Target{Type: events.SubjectBuild, ID: new(buildID)},
+			Data:       map[string]any{events.FieldImageDigest: marked.ImageDigest},
+		})
+	})
+	return err == nil, err
 }
 
 // deleteUnusedManifest deletes digest unless a live build uses it, under the lock a build's success takes.
@@ -228,7 +235,7 @@ func (s *ImageSweeper) deleteUnusedManifest(
 		if live {
 			return nil
 		}
-		// A short deadline bounds how long a build's success waits; deleteStaleTags retries failures.
+		// A short deadline bounds how long a build's success waits for the registry.
 		deleteCtx, cancel := context.WithTimeout(ctx, manifestDeleteTimeout)
 		defer cancel()
 		if err := s.registry.DeleteManifest(deleteCtx, path, digest); err != nil {
