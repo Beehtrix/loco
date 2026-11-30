@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -233,15 +234,31 @@ func (f *eventFixture) streamClient(t *testing.T, asSystem *atomic.Bool) eventv1
 	systemScopes := []genDb.EntityScope{
 		{EntityType: genDb.EntityTypeSystem, EntityID: uuid.Nil, Scope: genDb.ScopeAdmin},
 	}
-	server := connect.NewServer(scopeInjector(func() []genDb.EntityScope {
+	return testEventClient(t, f.events, scopeInjector(func() []genDb.EntityScope {
 		if asSystem.Load() {
 			return systemScopes
 		}
 		return nil
 	}).Interceptor)
-	eventv1connect.RegisterEventServiceHandler(server, f.events)
-	transport := connectinprocess.New(server)
-	return eventv1connect.NewEventServiceClient(connect.NewClient(transport))
+}
+
+func testEventClient(
+	t *testing.T,
+	handler *EventServer,
+	principal connect.ServerInterceptor,
+) eventv1connect.EventServiceClient {
+	t.Helper()
+	var handlers sync.WaitGroup
+	t.Cleanup(handlers.Wait)
+	server := connect.NewServer(func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			handlers.Add(1)
+			defer handlers.Done()
+			return next(ctx, spec, stream)
+		}
+	}, principal)
+	eventv1connect.RegisterEventServiceHandler(server, handler)
+	return eventv1connect.NewEventServiceClient(connect.NewClient(connectinprocess.New(server)))
 }
 
 func TestStreamEventsRequiresSystemAndFollows(t *testing.T) {
@@ -316,26 +333,6 @@ func TestStreamEventsRequiresSystemAndFollows(t *testing.T) {
 	}
 }
 
-type streamedBatch struct {
-	types  []string
-	cursor string
-}
-
-func receiveBatches(stream eventv1connect.EventServiceStreamEventsClientStream) <-chan streamedBatch {
-	out := make(chan streamedBatch)
-	go func() {
-		defer close(out)
-		for {
-			msg, err := stream.Receive()
-			if err != nil {
-				return
-			}
-			out <- streamedBatch{types: eventTypes(msg.GetEvents()), cursor: msg.GetCursor()}
-		}
-	}()
-	return out
-}
-
 func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	f := newEventFixture(t)
 	f.events.poll = 10 * time.Millisecond
@@ -378,17 +375,20 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stream: %v", err)
 	}
-	batches := receiveBatches(stream)
 	var delivered []string
 	var cursor string
-	for len(delivered) < 2 {
-		next, ok := <-batches
-		if !ok {
-			t.Fatalf("stream ended after %v", delivered)
+	receiveUntil := func(n int) {
+		t.Helper()
+		for len(delivered) < n {
+			next, receiveErr := stream.Receive()
+			if receiveErr != nil {
+				t.Fatalf("stream ended after %v: %v", delivered, receiveErr)
+			}
+			delivered = append(delivered, eventTypes(next.GetEvents())...)
+			cursor = next.GetCursor()
 		}
-		delivered = append(delivered, next.types...)
-		cursor = next.cursor
 	}
+	receiveUntil(2)
 	if want := []string{
 		events.BuildCreated,
 		events.BuildStarted,
@@ -404,14 +404,7 @@ func TestStreamEventsDeliversLateCommitsAfterPublishedEvents(t *testing.T) {
 	}
 	publishEvents(t, f.pool)
 	want := []string{events.BuildCreated, events.BuildStarted, events.BuildFailed}
-	for len(delivered) < len(want) {
-		next, ok := <-batches
-		if !ok {
-			t.Fatalf("stream ended after %v", delivered)
-		}
-		delivered = append(delivered, next.types...)
-		cursor = next.cursor
-	}
+	receiveUntil(len(want))
 	if !slices.Equal(delivered, want) {
 		t.Fatalf("delivered %v, want %v", delivered, want)
 	}
