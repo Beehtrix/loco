@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 var (
@@ -17,6 +18,10 @@ var (
 	errWorkspaceIDMissing     = errors.New("workspaceId must be set")
 	errTypeMissing            = errors.New("type must be set")
 	errServiceSpecMissing     = errors.New("serviceSpec must be set for SERVICE type")
+	errCronSpecMissing        = errors.New("cronSpec must be set for CRON type")
+	errCronSpecOnService      = errors.New("cronSpec must not be set for SERVICE type")
+	errServiceSpecOnCron      = errors.New("serviceSpec must not be set for CRON type")
+	errCancelJobEmpty         = errors.New("cancelJobUids entries must not be empty")
 	errDeploymentMissing      = errors.New("serviceSpec.deployment must be set")
 	errImageMissing           = errors.New("image must be set")
 	errCommandEntryEmpty      = errors.New("command entries must not be empty")
@@ -61,6 +66,15 @@ const (
 	maxHealthFailThreshold = 10
 )
 
+// Bounds of a cron job's run limits.
+const (
+	MinCronTimeoutSeconds = 1
+	MaxCronTimeoutSeconds = 24 * 60 * 60
+	MaxCronRetries        = 5
+	MaxCronManualRuns     = 10
+	MaxCronCancelJobs     = 20
+)
+
 // Bounds of a RestartPolicySpec and a deploy timeout.
 const (
 	MinRestarts             = 1
@@ -94,13 +108,64 @@ func (spec *ApplicationSpec) Validate() error {
 		return errTypeMissing
 	}
 
-	if spec.Type != ResourceTypeService {
-		return fmt.Errorf("unknown resource type: %s", spec.Type)
+	switch spec.Type {
+	case ResourceTypeService:
+		if spec.ServiceSpec == nil {
+			return errServiceSpecMissing
+		}
+		if spec.CronSpec != nil {
+			return errCronSpecOnService
+		}
+		return validateServiceSpec(spec.ServiceSpec)
+	case ResourceTypeCron:
+		if spec.CronSpec == nil {
+			return errCronSpecMissing
+		}
+		if spec.ServiceSpec != nil {
+			return errServiceSpecOnCron
+		}
+		return spec.CronSpec.Validate()
 	}
-	if spec.ServiceSpec == nil {
-		return errServiceSpecMissing
+	return fmt.Errorf("unknown resource type: %s", spec.Type)
+}
+
+// Validate checks a cron spec's container, resources, schedule and run limits.
+func (spec *CronSpec) Validate() error {
+	if err := validateContainerSpec(&spec.Container); err != nil {
+		return fmt.Errorf("invalid container: %w", err)
 	}
-	return validateServiceSpec(spec.ServiceSpec)
+	if err := spec.Resources.Validate(); err != nil {
+		return fmt.Errorf("invalid resources: %w", err)
+	}
+	if _, err := ParseCronSchedule(spec.Schedule, spec.TimeZone); err != nil {
+		return err
+	}
+	if spec.TimeoutSeconds < MinCronTimeoutSeconds || spec.TimeoutSeconds > MaxCronTimeoutSeconds {
+		return fmt.Errorf("timeoutSeconds must be between %d and %d, got %d",
+			MinCronTimeoutSeconds, MaxCronTimeoutSeconds, spec.TimeoutSeconds)
+	}
+	if spec.Retries < 0 || spec.Retries > MaxCronRetries {
+		return fmt.Errorf("retries must be between 0 and %d, got %d", MaxCronRetries, spec.Retries)
+	}
+	if len(spec.ManualRuns) > MaxCronManualRuns {
+		return fmt.Errorf("manualRuns has %d entries (max %d)", len(spec.ManualRuns), MaxCronManualRuns)
+	}
+	if err := validateRunIDs("manualRuns", spec.ManualRuns); err != nil {
+		return err
+	}
+	if len(spec.CancelRunIDs) > MaxCronManualRuns {
+		return fmt.Errorf("cancelRunIds has %d entries (max %d)", len(spec.CancelRunIDs), MaxCronManualRuns)
+	}
+	if err := validateRunIDs("cancelRunIds", spec.CancelRunIDs); err != nil {
+		return err
+	}
+	if len(spec.CancelJobUIDs) > MaxCronCancelJobs {
+		return fmt.Errorf("cancelJobUids has %d entries (max %d)", len(spec.CancelJobUIDs), MaxCronCancelJobs)
+	}
+	if slices.Contains(spec.CancelJobUIDs, "") {
+		return errCancelJobEmpty
+	}
+	return nil
 }
 
 // validateServiceSpec validates the ServiceSpec
@@ -155,6 +220,19 @@ func (spec *RestartPolicySpec) Validate() error {
 	default:
 		return fmt.Errorf("restartPolicy.mode must be %s, %s or %s, got %q",
 			RestartOnFailure, RestartAlways, RestartNever, spec.Mode)
+	}
+	return nil
+}
+
+// validateRunIDs checks manual run ids, which the controller puts on Job labels.
+func validateRunIDs(field string, ids []string) error {
+	for _, id := range ids {
+		if id == "" {
+			return fmt.Errorf("%s entries must not be empty", field)
+		}
+		if problems := validation.IsValidLabelValue(id); len(problems) > 0 {
+			return fmt.Errorf("%s entry %q: %s", field, id, strings.Join(problems, "; "))
+		}
 	}
 	return nil
 }
@@ -374,21 +452,10 @@ func (spec *HealthCheckSpec) Validate() error {
 
 // Validate validates the ResourcesSpec
 func (spec *ResourcesSpec) Validate() error {
-	if spec.CPU == "" {
-		return errCPUMissing
-	}
-	if err := validateCPUQuantity(spec.CPU); err != nil {
-		return fmt.Errorf("cpu: %w", err)
+	if err := spec.ContainerResources.Validate(); err != nil {
+		return err
 	}
 
-	if spec.Memory == "" {
-		return errMemoryMissing
-	}
-	if err := validateMemoryQuantity(spec.Memory); err != nil {
-		return fmt.Errorf("memory: %w", err)
-	}
-
-	// Replicas validation
 	if spec.Replicas.Min < MinReplicas {
 		return fmt.Errorf("replicas.min must be at least %d, got %d", MinReplicas, spec.Replicas.Min)
 	}
@@ -403,6 +470,24 @@ func (spec *ResourcesSpec) Validate() error {
 		if cpu := spec.Scalers.CPUTarget; cpu < 1 || cpu > 100 {
 			return errAutoscalingTarget
 		}
+	}
+	return nil
+}
+
+// Validate checks the CPU and memory quantities against the size limits.
+func (spec *ContainerResources) Validate() error {
+	if spec.CPU == "" {
+		return errCPUMissing
+	}
+	if err := validateCPUQuantity(spec.CPU); err != nil {
+		return fmt.Errorf("cpu: %w", err)
+	}
+
+	if spec.Memory == "" {
+		return errMemoryMissing
+	}
+	if err := validateMemoryQuantity(spec.Memory); err != nil {
+		return fmt.Errorf("memory: %w", err)
 	}
 	return nil
 }
