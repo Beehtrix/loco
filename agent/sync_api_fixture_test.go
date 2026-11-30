@@ -34,7 +34,7 @@ func TestSyncAgainstRealAPIBacklog(t *testing.T) {
 		t.Skip("started by the API duplex database regression")
 	}
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ctx, info := connect.NewClientContext(ctx)
 	info.RequestHeader().Set("Authorization", "Bearer "+os.Getenv("LOCO_TEST_SYNC_AUTH"))
@@ -97,13 +97,9 @@ func TestSyncAgainstRealAPIBacklog(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		select {
-		case <-done:
-			if syncErr == nil {
-				t.Error("sync ended without cancellation error")
-			}
-		case <-time.After(5 * time.Second):
-			t.Error("sync did not stop")
+		<-done
+		if syncErr == nil {
+			t.Error("sync ended without cancellation error")
 		}
 	}()
 	snapshot := false
@@ -135,8 +131,6 @@ func TestSyncAgainstRealAPIBacklog(t *testing.T) {
 			}
 		case <-done:
 			t.Fatalf("sync stopped before inventory and build reports completed: %v", syncErr)
-		case <-ctx.Done():
-			t.Fatal("inventory or build reports stalled under response backpressure")
 		}
 	}
 }

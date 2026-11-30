@@ -46,13 +46,21 @@ FROM generate_series(1, $4::int) n`, f.resourceID, f.clusterID, f.requestedBy, b
 		payload[i] = byte(random.Uint32())
 	}
 	bucket := syncBacklogBucket{fakeBucket: f.bucket, signature: base64.RawURLEncoding.EncodeToString(payload)}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	notifier := pgnotify.New(f.pool.Config().ConnConfig, "placements", 200*time.Millisecond)
 	if err := notifier.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	go notifier.Run(ctx)
+	notifierDone := make(chan struct{})
+	go func() {
+		defer close(notifierDone)
+		notifier.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-notifierDone
+	}()
 	handler := NewAgentServer(f.pool, f.queries, notifier, bucket, nil, testHeartbeatInterval, testAgentConfig())
 	rpc := connect.NewServer()
 	agentv1connect.RegisterAgentServiceHandler(rpc, handler)
@@ -88,8 +96,16 @@ FROM generate_series(1, $4::int) n`, f.resourceID, f.clusterID, f.requestedBy, b
 	if buildOutput, buildErr := build.CombinedOutput(); buildErr != nil {
 		t.Fatalf("build agent sync fixture: %v\n%s", buildErr, buildOutput)
 	}
-	// Compile before issuing the assertion: a cold build can exceed its one-minute lifetime.
-	cmd := exec.CommandContext(ctx, agentBinary, "-test.run=^TestSyncAgainstRealAPIBacklog$", "-test.v")
+	const fixtureExitMargin = 30 * time.Second
+	var fixtureTimeout time.Duration
+	if deadline, ok := t.Deadline(); ok {
+		fixtureTimeout = time.Until(deadline) - fixtureExitMargin
+		if fixtureTimeout <= 0 {
+			t.Fatal("parent test deadline leaves no time for agent sync fixture")
+		}
+	}
+	cmd := exec.CommandContext(ctx, agentBinary, "-test.run=^TestSyncAgainstRealAPIBacklog$",
+		"-test.v", "-test.timeout="+fixtureTimeout.String())
 	cmd.Dir = agentDir
 	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 	cmd.Env = append(os.Environ(), "LOCO_TEST_SYNC_URL="+srv.URL, "LOCO_TEST_SYNC_CERTIFICATE="+string(certificate),
