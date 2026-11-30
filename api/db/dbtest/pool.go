@@ -208,10 +208,22 @@ func buildTemplate() (string, error) {
 	if err = migrations.Up(ctx, buildURL); err != nil {
 		return "", err
 	}
+	if err = upRiver(ctx, buildURL); err != nil {
+		return "", err
+	}
 	if _, err = admin.Exec(ctx, "ALTER DATABASE "+building+" RENAME TO "+pgx.Identifier{name}.Sanitize()); err != nil {
 		return "", fmt.Errorf("publish template: %w", err)
 	}
 	return name, nil
+}
+
+func upRiver(ctx context.Context, databaseURL string) error {
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("pool: %w", err)
+	}
+	defer pool.Close()
+	return migrations.UpRiver(ctx, pool)
 }
 
 func migrationsHash() (string, error) {
@@ -230,6 +242,13 @@ func migrationsHash() (string, error) {
 	})
 	if err != nil {
 		return "", fmt.Errorf("hash migrations: %w", err)
+	}
+	river, err := migrations.RiverMigrator(nil)
+	if err != nil {
+		return "", err
+	}
+	for _, migration := range river.AllVersions() {
+		sum.Write([]byte(migration.SQLUp))
 	}
 	return hex.EncodeToString(sum.Sum(nil))[:16], nil
 }

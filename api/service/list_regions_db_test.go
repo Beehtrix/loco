@@ -59,6 +59,7 @@ func TestListRegionsUsesTheSameEligibleClustersForEveryEnvironment(t *testing.T)
 		testClusterSilentAfter,
 		limits.Defaults(),
 		nil,
+		nil,
 	)
 	scopes := f.workspaceReadScopes(t)
 
@@ -103,6 +104,7 @@ func TestListRegionsReportsDegradedRegions(t *testing.T) {
 		testClusterSilentAfter,
 		limits.Defaults(),
 		nil,
+		nil,
 	)
 	scopes := f.workspaceReadScopes(t)
 
@@ -142,6 +144,7 @@ func TestListRegionsReportsOfflineClusters(t *testing.T) {
 		testClusterSilentAfter,
 		limits.Defaults(),
 		nil,
+		nil,
 	)
 	scopes := f.workspaceReadScopes(t)
 
@@ -175,6 +178,7 @@ func TestListRegionsReportsAFullRegionUntilItsClusterHasRoomAgain(t *testing.T) 
 		testServiceDefaults(),
 		testClusterSilentAfter,
 		limits.Defaults(),
+		nil,
 		nil,
 	)
 	availability := func() resourcev1.RegionAvailability {
@@ -216,6 +220,7 @@ func TestListRegionsNamesTheClusterDeploysLandOn(t *testing.T) {
 		testServiceDefaults(),
 		testClusterSilentAfter,
 		limits.Defaults(),
+		nil,
 		nil,
 	)
 	appsOnly := `UPDATE clusters SET role = 'apps' WHERE id = $1`
