@@ -6,7 +6,6 @@ import { Badge, type BadgeTone } from "@/components/design/Badge";
 import { Button } from "@/components/design/Button";
 import { CopyId } from "@/components/design/CopyId";
 import { Progress } from "@/components/design/Progress";
-import { SoonTag } from "@/components/design/SoonTag";
 import { useNow } from "@/hooks/useNow";
 import { useQueryLogs } from "@/hooks/useQueryLogs";
 import { deploymentProblem, placementIn } from "@/lib/deployment-utils";
@@ -62,14 +61,9 @@ interface Line {
 	replica?: string;
 }
 
-/** The link to the logs, with the replica logs that are not available yet beside it. */
 export function LogsLink({ href, className }: { href: string; className?: string }) {
 	return (
 		<span className={cn("absolute top-2.5 right-3.5 flex items-center gap-3 font-sans", className)}>
-			<span className="flex items-center gap-1.5 text-[12px] text-fg3">
-				Replica logs
-				<SoonTag />
-			</span>
 			<Button variant="link" nativeButton={false} render={<Link to={href} />}>
 				Open in Logs
 			</Button>
@@ -139,7 +133,9 @@ function ProblemLog({
 					</span>
 				</div>
 			))}
-			{href !== undefined && <LogsLink href={href} />}
+			{href !== undefined && (
+				<LogsLink href={href} className="static justify-end px-3 pt-1 sm:absolute sm:px-0 sm:pt-0" />
+			)}
 		</div>
 	);
 }
