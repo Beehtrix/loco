@@ -4,14 +4,16 @@ import { useTransport } from "@connectrpc/connect-query";
 import { useQueries } from "@tanstack/react-query";
 import { CartesianGrid, ComposedChart, Line, usePlotArea, XAxis, YAxis } from "recharts";
 
+import { MarkerTag } from "@/components/design/MarkerTag";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/design/Chart";
 import { Skeleton } from "@/components/design/Skeleton";
 import { metricsQueryOptions } from "@/hooks/useQueryMetrics";
+import { mergeMarkers } from "@/lib/deployMarkers";
 import type { LimitStep } from "@/lib/limit-history";
 import { formatAxisTime, timeAxis } from "@/lib/time";
 import { useTimePreferences } from "@/lib/use-time-preferences";
 
-import { chartMax, limitLabelX, placeMarkers } from "./chart-layout";
+import { chartMax, limitLabelX } from "./chart-layout";
 import { formatFullTime } from "./format";
 import { allocationRows, usageRows, RANGE_MS, type ChartMarker, type MetricRange } from "./metric";
 
@@ -59,8 +61,13 @@ function ChartAnnotations({
 	if (area === undefined) return null;
 	const yAt = (value: number) => area.y + area.height * (1 - value / max);
 	const xAt = (ms: number) => area.x + ((ms - from) / Math.max(1, to - from)) * area.width;
-	const inRange = markers.filter((m) => m.ms >= from && m.ms <= to).map((m) => ({ x: xAt(m.ms), label: m.label }));
-	const placed = placeMarkers(inRange, area.x, area.x + area.width, CHAR_PX);
+	const inRange = mergeMarkers(
+		markers
+			.filter((m) => m.ms >= from && m.ms <= to)
+			.map((m) => ({ x: xAt(m.ms), label: m.label, count: m.count, tip: m.tip })),
+		area.x,
+		area.x + area.width,
+	);
 	const limitY = yAt(limit ?? 0);
 	const labelWidth = limitLabel.length * CHAR_PX + 6;
 	const labelX = limitLabelX(
@@ -82,20 +89,16 @@ function ChartAnnotations({
 					strokeDasharray="3 3"
 				/>
 			))}
-			{placed.map((m) => (
-				<g key={m.x}>
-					<rect
-						x={m.textX - 3}
-						y={area.y - MARKER_BAND}
-						width={m.label.length * CHAR_PX + 6}
-						height={LABEL_HEIGHT}
-						rx={3}
-						fill="var(--panel)"
-					/>
-					<text x={m.textX} y={area.y - MARKER_BAND + 10} fill="var(--fg3)">
-						{m.label}
-					</text>
-				</g>
+			{inRange.map((m) => (
+				<MarkerTag
+					key={m.x}
+					start={m.start}
+					y={area.y - MARKER_BAND}
+					width={m.width}
+					height={LABEL_HEIGHT}
+					label={m.label}
+					tip={m.tip}
+				/>
 			))}
 			{GRID_FRACTIONS.slice(0, -1).map((q) => (
 				<text key={q} x={area.x + 2} y={yAt(max * q) - 4} fill="var(--fg4)">

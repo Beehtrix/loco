@@ -3,7 +3,7 @@ import { axisTimeTick } from "@/components/design/AxisTimeTick";
 import { useTimePreferences } from "@/lib/use-time-preferences";
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { ListIcon } from "lucide-react";
-import { CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ReferenceLine, usePlotArea, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/design/Button";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/design/Chart";
@@ -16,6 +16,8 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/design/DropdownMenu";
+import { deploysLabel, mergeMarkers } from "@/lib/deployMarkers";
+import { MarkerTag } from "@/components/design/MarkerTag";
 import { formatPercent, quarterAxis } from "@/lib/compute-chart";
 import { limitAt, type LimitStep } from "@/lib/limit-history";
 import { trafficAxis } from "@/lib/traffic";
@@ -23,7 +25,6 @@ import { cn } from "@/lib/utils";
 import { formatAxisTime, timeAxis } from "@/lib/time";
 
 import { fmtTs } from "./format";
-import { markerGroups } from "./metric-markers";
 
 export interface ChartSeries {
 	key: string;
@@ -38,6 +39,8 @@ export interface ChartSeries {
 export interface ChartMarker {
 	t: number;
 	label: string;
+	count: number;
+	tip: string;
 	title: string;
 	color: string;
 }
@@ -59,25 +62,27 @@ const DIMMED = 0.12;
 const X_AXIS_HEIGHT = 28;
 const TOP_MARGIN = 14;
 const MARGIN = 4;
-// Labels of deploys past this share of the range sit left of their line.
-const FLIP_SHARE = 0.8;
-const LABEL_CHAR_PX = 6;
-const LABEL_PAD_PX = 4;
 const LABEL_HEIGHT_PX = 14;
 
 type Datum = { t: number; [series: string]: number };
 
-function MarkerLabel({ viewBox, value, flip }: { viewBox?: { x?: number; y?: number }; value: string; flip: boolean }) {
-	const x0 = viewBox?.x ?? 0;
-	const y = viewBox?.y ?? 0;
-	const width = value.length * LABEL_CHAR_PX + LABEL_PAD_PX * 2;
-	const x = flip ? x0 - width - 2 : x0 + 2;
+/** Deployment lines and labels drawn over the plot, merged where their labels would overlap. */
+function DeployMarkers({ markers, from, to }: { markers: ChartMarker[]; from: number; to: number }) {
+	const area = usePlotArea();
+	if (area === undefined) return null;
+	const left = area.x;
+	const right = area.x + area.width;
+	const spots = markers
+		.filter((m) => m.t >= from && m.t <= to)
+		.map((m) => ({ ...m, x: left + ((m.t - from) / Math.max(1, to - from)) * area.width }));
 	return (
-		<g>
-			<rect x={x} y={y} width={width} height={LABEL_HEIGHT_PX} rx={3} fill="var(--panel)" />
-			<text x={x + LABEL_PAD_PX} y={y + 10} fontSize={10} fill="var(--fg3)" fontFamily="var(--font-mono)">
-				{value}
-			</text>
+		<g pointerEvents="none" fontSize={10} fontFamily="var(--font-mono)">
+			{mergeMarkers(spots, left, right).map((g) => (
+				<g key={g.t}>
+					<line x1={g.x} x2={g.x} y1={area.y} y2={area.y + area.height} stroke="var(--fg4)" strokeDasharray="3 3" />
+					<MarkerTag start={g.start} y={area.y} width={g.width} height={LABEL_HEIGHT_PX} label={g.label} tip={g.tip} />
+				</g>
+			))}
 		</g>
 	);
 }
@@ -99,7 +104,7 @@ function MetricEvents({
 				aria-label={`${title} timeline events`}
 			>
 				<ListIcon className="text-fg3" />
-				{markers.length} {markers.length === 1 ? "deploy" : "deploys"} in range
+				{deploysLabel(markers.reduce((sum, m) => sum + m.count, 0))} in range
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="start" className="max-h-64 w-[min(360px,calc(100vw-32px))] overflow-y-auto">
 				<DropdownMenuGroup>
@@ -285,7 +290,6 @@ export function MetricChart({
 	const data = [...byT.values()].toSorted((a, b) => a.t - b.t);
 	const config: ChartConfig = Object.fromEntries(series.map((s) => [s.key, { label: s.name, color: s.color }]));
 	const ticks = timeAxis(from, to, timePref);
-	const groups = markerGroups(markers, from, to);
 
 	return (
 		<>
@@ -386,15 +390,7 @@ export function MetricChart({
 									}}
 								/>
 							)}
-							{groups.map((g) => (
-								<ReferenceLine
-									key={g.t}
-									x={g.t}
-									stroke="var(--fg4)"
-									strokeDasharray="3 3"
-									label={<MarkerLabel value={g.label} flip={(g.t - from) / Math.max(1, to - from) > FLIP_SHARE} />}
-								/>
-							))}
+							<DeployMarkers markers={markers} from={from} to={to} />
 							{pin !== null && <ReferenceLine x={pin.t} stroke="var(--fg3)" />}
 							{series.map((s) => {
 								const opacity = highlightKey !== null ? (highlightKey === s.key ? 1 : DIMMED) : 1;
