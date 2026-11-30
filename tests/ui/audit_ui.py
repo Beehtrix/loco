@@ -84,7 +84,7 @@ VALUES('webhook.created','{org}','{shared}','api_token',gen_random_uuid(),'deplo
 VALUES('webhook.deleted','denied','needs workspace admin',11,'{org}','{shared}','user','{owner}','Olivia Owner','owner@acme.test','cli_session','203.0.113.7','loco-cli/1.4');
 INSERT INTO audit_log(action,org_id,workspace_id,resource_id,principal_type,principal_id,principal_name,principal_email,credential_type,client_ip,user_agent,changes)
 VALUES('resource.scaled','{org}','{shared}','{checkout}','user','{owner}','Olivia Owner','owner@acme.test','session','203.0.113.8','Mozilla/5.0 (fixture)',
-'{{"replicas":{{"before":1,"after":3}},"webhook_secret":{{"before":"[masked]","after":"[masked]"}}}}');""",
+'{{"regions.local-1.replicas.max":{{"before":1,"after":3}},"WEBHOOK_SECRET_FOR_EXTERNAL_FULFILLMENT_PROVIDER_PRODUCTION_ACCOUNT":{{"before":"[masked]","after":"[masked]"}}}}');""",
     )
     state["audit"] = {"checkout": checkout, "inventory": inventory}
     evidence.write_json(Path(args.state), state)
@@ -464,7 +464,9 @@ VALUES('workspace.created','{org}','{shared}','system','none',jsonb_build_object
     )
     expect(drawer.get_by_text("203.0.113.7", exact=True)).to_be_visible()
     expect(drawer.get_by_text("loco-cli/1.4", exact=True)).to_be_visible()
-    expect(drawer.get_by_text("Changes (", exact=False)).to_have_count(0)
+    expect(drawer.get_by_role("button", name=re.compile(r"^Changes \("))).to_have_count(
+        0
+    )
     page.keyboard.press("Escape")
     # An update lists each changed field once expanded, with secret values masked.
     updated_row = events.locator("tbody tr[data-interactive]").filter(
@@ -478,9 +480,26 @@ VALUES('workspace.created','{org}','{shared}','system','none',jsonb_build_object
     drawer.get_by_role("button", name="Changes (2)").click()
     changes = drawer.get_by_role("list", name="Changes")
     expect(changes.get_by_role("listitem").filter(has_text="replicas")).to_have_text(
-        "replicas1 → 3"
+        "regions.local-1.replicas.max1 → 3"
     )
     expect(changes).to_contain_text("[masked]")
+    change = changes.get_by_role("listitem").filter(
+        has_text="regions.local-1.replicas.max"
+    )
+    page.set_viewport_size(evidence.NARROW)
+    page.evaluate("document.documentElement.style.fontSize = '20px'")
+    key = change.get_by_text("regions.local-1.replicas.max", exact=True)
+    values = change.get_by_text("1 → 3", exact=True)
+    key_box = key.bounding_box()
+    values_box = values.bounding_box()
+    assert values_box["y"] >= key_box["y"] + key_box["height"]
+    secret = changes.get_by_text(
+        "WEBHOOK_SECRET_FOR_EXTERNAL_FULFILLMENT_PROVIDER_PRODUCTION_ACCOUNT",
+        exact=True,
+    )
+    assert secret.evaluate("element => element.scrollWidth > element.clientWidth")
+    page.evaluate("document.documentElement.style.fontSize = ''")
+    page.set_viewport_size(evidence.DESKTOP)
     page.screenshot(path=out / "changes-drawer.png")
     page.keyboard.press("Escape")
     # A token that acted is named, with its owner kind beneath, and the search matches its name.
