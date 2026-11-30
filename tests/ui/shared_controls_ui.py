@@ -2061,6 +2061,33 @@ def metrics(page):
     # UI fixture only: aggregation correctness is covered against real ClickHouse.
     requests = []
     resource_searches = []
+    resource_url = "**/loco.resource.v1.ResourceService/GetResource"
+    production = state["environments"]["acme/shared/production"]
+    held_resources = []
+    hold_selection = False
+    fail_selection = False
+
+    def networking(route):
+        if hold_selection:
+            held_resources.append(route)
+            return
+        if fail_selection:
+            route.fulfill(
+                status=503,
+                json={"code": "unavailable", "message": "Resource query failed"},
+            )
+            return
+        response = route.fetch().json()
+        current = response.get("resource")
+        if current:
+            current["domains"] = (
+                [{"domain": "pilot.apps.example.test", "environmentId": production}]
+                if current["id"] == resource
+                else []
+            )
+        route.fulfill(json=response)
+
+    page.route(resource_url, networking)
     regions = ["us-ca-1", "us-va-1", "eu-de-1", "ap-sg-1"]
     metric_url = "**/loco.observability.v1.ObservabilityService/QueryMetrics"
 
@@ -2130,6 +2157,17 @@ def metrics(page):
     picker.get_by_role("option", name="controls-pilot", exact=True).click()
     page.keyboard.press("Escape")
     expect(page).to_have_url(re.compile(r"resource(:|%3A)controls-pilot"))
+    expect(page.get_by_text(re.compile(r"\d+ / \d+ replicas ready"))).to_have_count(0)
+    expect(
+        page.get_by_role("heading", name="Resource activity", exact=True)
+    ).to_be_visible()
+    requests_card = page.get_by_role("region", name="Requests", exact=True)
+    request_display = requests_card.get_by_role("group", name="Request display")
+    request_display.get_by_role("button", name="Total", exact=True).click()
+    expect(
+        request_display.get_by_role("button", name="Total", exact=True)
+    ).to_have_attribute("aria-pressed", "true")
+    request_display.get_by_role("button", name="Rate", exact=True).click()
     page.get_by_role("group", name="Replica view", exact=True).get_by_role(
         "button", name="Per replica", exact=True
     ).click()
@@ -2224,52 +2262,43 @@ def metrics(page):
     menu.get_by_role("menuitem", name="View logs", exact=True).click()
     expect(page).to_have_url(re.compile(r"view=logs"))
     assert "controls-pilot" in page.url and "us-ca-1" in page.url
-    # Environment deployments, rather than shared configuration, own traffic visibility.
-    deployment_id = "00000000-0000-4000-8000-0000000000ab"
-
-    def configured_worker(route):
-        response = route.fetch().json()
-        current = response.get("resource")
-        if current and current["id"] == resource:
-            production = state["environments"]["acme/shared/production"]
-            current["environments"] = [
-                {**config, "spec": {"service": {"routing": {}}}}
-                if config["environmentId"] == production
-                else config
-                for config in current.get("environments", [])
-            ]
-            current["environmentStatuses"] = [
-                {
-                    "environmentId": state["environments"]["acme/shared/production"],
-                    "regions": [{"region": "us-ca-1", "deploymentId": deployment_id}],
-                }
-            ]
-        route.fulfill(json=response)
-
-    def deployed_web(route):
-        route.fulfill(
-            json={
-                "deployment": {
-                    "id": deployment_id,
-                    "resourceId": resource,
-                    "spec": {"service": {"port": 8080}},
-                }
-            }
-        )
-
-    resource_url = "**/loco.resource.v1.ResourceService/GetResource"
-    deployment_url = "**/loco.deployment.v1.DeploymentService/GetDeployment"
-    page.route(resource_url, configured_worker)
-    page.route(deployment_url, deployed_web)
-    with expect_rpc(
-        page, "GetDeployment", lambda body: body.get("deploymentId") == deployment_id
+    for selection, visible in (
+        ("controls-alpha", False),
+        ("controls-alpha @resource:controls-zeta", False),
+        ("controls-alpha @resource:controls-pilot", True),
     ):
+        hold_selection = selection == "controls-alpha"
+        query = urllib.parse.quote("@resource:" + selection)
         page.goto(
             state["ui_url"]
             + base
-            + "/observability?env=production&view=metrics&q=%40resource%3Acontrols-pilot"
+            + "/observability?env=production&view=metrics&q="
+            + query
         )
+        expect(page.get_by_role("heading", name="CPU", exact=True)).to_be_visible()
+        if hold_selection:
+            expect(
+                page.get_by_role("heading", name="Traffic", exact=True)
+            ).to_be_visible()
+            hold_selection = False
+            assert held_resources
+            for route in held_resources:
+                networking(route)
+        expect(cpu.locator(".recharts-line")).to_have_count(
+            8 if " @resource:" in selection else 4
+        )
+        traffic = page.get_by_role("heading", name="Traffic", exact=True)
+        if visible:
+            expect(traffic).to_be_visible()
+        else:
+            expect(traffic).to_have_count(0)
+    fail_selection = True
+    page.reload()
+    expect(
+        page.get_by_role("alert").filter(has_text="Resource query failed")
+    ).to_be_visible(timeout=30_000)
     expect(page.get_by_role("heading", name="Traffic", exact=True)).to_be_visible()
+    fail_selection = False
     # Date-and-time labels must fit at phone width when the range crosses midnight.
     end = datetime.now(UTC).replace(
         hour=0, minute=30, second=0, microsecond=0
@@ -2310,8 +2339,7 @@ def metrics(page):
             return inside && separated;
         });
     }""")
-    page.unroute(resource_url, configured_worker)
-    page.unroute(deployment_url, deployed_web)
+    page.unroute(resource_url, networking)
     page.unroute(metric_url, regional)
     page.unroute(resource_list_url, region_inventory)
     page.remove_listener("request", observed)

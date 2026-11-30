@@ -25,13 +25,11 @@ import { ToggleChip } from "@/components/design/ToggleChip";
 import { metricsQueryOptions } from "@/hooks/useQueryMetrics";
 import { useHeldError } from "@/hooks/useHeldError";
 import { useNow } from "@/hooks/useNow";
-import { useCurrentDeployments } from "@/hooks/useWorkspaceDeployments";
 import { aroundWindow, resolveWindow, stepSeconds, windowSpan } from "@/lib/obs-time";
 import { msToTimestamp } from "@/lib/time";
 import { formatCpu, formatMemory, BYTES_PER_MI, MILLI_PER_CORE } from "@/lib/quantity";
 import { formatPercent } from "@/lib/compute-chart";
 import { TRAFFIC_METRICS, trafficValue } from "@/lib/traffic";
-import { isWorker } from "@/lib/resource-regions";
 import { getErrorMessage } from "@/lib/error-handler";
 import { SpecDialogContent } from "@/pages/resource/SpecDialog";
 import { useObs } from "./context";
@@ -40,7 +38,14 @@ import { ViewHeader } from "./ViewHeader";
 import { type ChartMarker, type ChartSeries, type PinAction } from "./MetricChart";
 import { MetricActivity } from "./MetricActivity";
 import { MetricResources, MetricRegions } from "./MetricSelectors";
-import { errorPercentSeries, pathLatencySeries, regionalSeries, REGION_LABEL, regionalColors } from "./metric-series";
+import {
+	errorPercentSeries,
+	pathLatencySeries,
+	regionalSeries,
+	requestTotalSeries,
+	REGION_LABEL,
+	regionalColors,
+} from "./metric-series";
 import { quoteValue, unquoteValue, type Token } from "./query";
 
 const REFRESH_MS = 60_000;
@@ -49,6 +54,7 @@ const PREFS = {
 	replicas: parseAsStringLiteral(["Total", "Per replica"]).withDefault("Total"),
 	comparison: parseAsStringLiteral(["Compare", "Combine"]).withDefault("Compare"),
 	percentile: parseAsStringLiteral(["p50", "p95", "p99"]).withDefault("p95"),
+	requests: parseAsStringLiteral(["Rate", "Total"]).withDefault("Rate"),
 	traffic: parseAsStringLiteral(["Requests", "5xx"]).withDefault("Requests"),
 	latency: parseAsStringLiteral(["Combined", "By path"]).withDefault("Combined"),
 };
@@ -145,16 +151,23 @@ export function MetricsView() {
 	const scopeReady = ready && supported;
 	const resourceIds = selected.map((r) => r.id);
 	const single = selected.length === 1;
-	const statusRegions = selected[0]?.environmentStatuses
-		.find((status) => status.environmentId === environmentId)
-		?.regions.filter((status) => regions.length === 0 || regions.includes(status.region));
-	const readyReplicas = statusRegions?.reduce((total, status) => total + status.readyReplicas, 0);
-	const desiredReplicas = statusRegions?.reduce((total, status) => total + status.desiredReplicas, 0);
-	const current = useCurrentDeployments(single ? selected : [], environmentId)[0] ?? [];
-	const worker = single && isWorker(selected[0]!, current, environmentId);
+	const publicSelection = selected.some((resource) =>
+		resource.domains.some((domain) => domain.environmentId === environmentId),
+	);
+	const selectionUnknown = selected.length < slugs.length || selectedError !== null;
+	const privateSelection = slugs.length > 0 && !publicSelection;
+	const showTraffic = selectionUnknown || !privateSelection;
 	const pathGrouping = single && prefs.latency === "By path";
-	const pathMode = !worker && pathGrouping;
-	const visibility = [true, true, !worker, !worker && prefs.traffic === "5xx", !worker && !pathMode, single, single];
+	const pathMode = showTraffic && pathGrouping;
+	const visibility = [
+		true,
+		true,
+		showTraffic,
+		showTraffic && prefs.traffic === "5xx",
+		showTraffic && !pathMode,
+		single,
+		single,
+	];
 	const perPod = single && prefs.replicas === "Per replica";
 	const combineResources = slugs.length === 0 || prefs.comparison === "Combine";
 	const percent = prefs.units === "% of limit";
@@ -354,6 +367,14 @@ export function MetricsView() {
 			/>
 		);
 	};
+	const totalRequests = prefs.traffic === "Requests" && prefs.requests === "Total";
+	// Totals clip against the end the metrics query used when it fetched.
+	const requestWindow = (end: number) => ({ startMs: end - spanMs, endMs: end });
+	const requestSeries = totalRequests
+		? requestTotalSeries(series[2] ?? [], stepSeconds(spanMs), requestWindow(endMs ?? queries[2]!.dataUpdatedAt))
+		: (series[2] ?? []);
+	const requestUnit = totalRequests ? " requests" : "req/s";
+	const trafficUnit = prefs.traffic === "5xx" ? "%" : requestUnit;
 	const latencySeries = pathMode
 		? pathLatencySeries(pathQuery.data?.buckets ?? [], prefs.percentile)
 		: (series[4] ?? []);
@@ -455,41 +476,36 @@ export function MetricsView() {
 					/>
 				)}
 			</div>
-			{single && (
-				<div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-					<span className="text-[18px] tracking-tight">{selected[0]!.name}</span>
-					{readyReplicas !== undefined && (
-						<span className="text-[12px] text-fg3">
-							{readyReplicas} / {desiredReplicas} replicas ready
-						</span>
-					)}
-					<Button
-						variant="link"
-						className="ml-auto"
-						onClick={() => {
-							goTo("logs");
-						}}
-					>
-						View logs
-					</Button>
-				</div>
-			)}
 			{selectionError}
-			{!worker && (
+			{showTraffic && (
 				<Section title="Traffic" card={false}>
 					<div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
 						{renderCard(
 							2,
 							prefs.traffic === "Requests" ? "Requests" : "Server errors",
-							prefs.traffic === "Requests" ? "req/s" : "%",
-							(v) => trafficValue(v, prefs.traffic === "Requests" ? "req/s" : "%"),
-							<Choice
-								label="Traffic metric"
-								value={prefs.traffic}
-								choices={["Requests", "5xx"]}
-								onChange={(traffic) => void setPrefs({ traffic: traffic as typeof prefs.traffic })}
-							/>,
-							prefs.traffic === "5xx" ? errorPercentSeries(series[2] ?? [], series[3] ?? []) : undefined,
+							trafficUnit,
+							(v) => trafficValue(v, trafficUnit),
+							<div className="flex flex-wrap gap-2">
+								<Choice
+									label="Traffic metric"
+									value={prefs.traffic}
+									choices={["Requests", "5xx"]}
+									onChange={(traffic) => void setPrefs({ traffic: traffic as typeof prefs.traffic })}
+								/>
+								{prefs.traffic === "Requests" && (
+									<Choice
+										label="Request display"
+										value={prefs.requests}
+										choices={["Rate", "Total"]}
+										onChange={(requests) =>
+											void setPrefs({
+												requests: requests as typeof prefs.requests,
+											})
+										}
+									/>
+								)}
+							</div>,
+							prefs.traffic === "5xx" ? errorPercentSeries(series[2] ?? [], series[3] ?? []) : requestSeries,
 							prefs.traffic === "5xx" ? [3] : [],
 						)}
 						<MetricCard
