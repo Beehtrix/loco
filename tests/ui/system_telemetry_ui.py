@@ -103,7 +103,20 @@ def mock_telemetry(context, requests):
                 {"timestamp": stamp(seconds), "value": value}
                 for seconds, value in ((900, 2), (600, 5), (300, 3))
             ]
-            route.fulfill(json={"series": [{"points": points}]})
+            route.fulfill(
+                json={
+                    "series": [
+                        {
+                            "labels": {
+                                "loco.cluster.id": "control-plane",
+                                "k8s.pod.name": "loco-api-0",
+                            },
+                            "points": points,
+                        },
+                        {"rest": True, "points": points},
+                    ]
+                }
+            )
         elif method == "ListTraces":
             route.fulfill(
                 json={
@@ -207,6 +220,8 @@ with session(repo / "tests/ui/out/system-telemetry") as browser:
     metrics = scoped(requests, "QueryMetrics")
     assert metrics and all(m.get("installation") is True for m in metrics), metrics
     assert all(m["attributes"]["component"] == "loco-api" for m in metrics), metrics
+    # Each chart asks once for a line per pod.
+    assert all(m["groupBy"] == "METRIC_GROUP_POD" for m in metrics), metrics
     assert not any("controller" in m["metricName"] for m in metrics), metrics
 
     # Suggestions use the IDs ingestion stores, including the control plane, and selecting
@@ -255,6 +270,14 @@ with session(repo / "tests/ui/out/system-telemetry") as browser:
         expect(page.get_by_role("heading", name=group, exact=True)).to_be_visible()
     expect(page.get_by_role("region", name="Reconciles")).to_have_count(2)
     expect(page.get_by_role("region", name="Node CPU in use")).to_be_visible()
+    node_cpu = [
+        m
+        for m in scoped(requests, "QueryMetrics")
+        if m["metricName"] == "k8s.node.cpu.usage"
+    ]
+    assert node_cpu and all(m["groupBy"] == "METRIC_GROUP_CLUSTER" for m in node_cpu), (
+        node_cpu
+    )
 
     sidebar.get_by_role("link", name="Traces", exact=True).click()
     expect(
