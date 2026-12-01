@@ -5,11 +5,11 @@ import { Notice } from "@/components/design/Notice";
 import { Button } from "@/components/design/Button";
 import { MULTI_REGION_NOTE, describeSchedule } from "@/lib/cron";
 import { runsInSeveralRegions } from "@/lib/cron-form";
-import { formatDateTime, maybeTsMs } from "@/lib/time";
-import { useTimePreferences } from "@/lib/useTimePreferences";
+import { maybeTsMs } from "@/lib/time";
+import { useCronTimePreferences } from "./useCronTime";
 
 import { OutcomeBadge } from "./OutcomeBadge";
-import { durationLabel, relativeLabel, runDurationMs } from "./runs";
+import { durationLabel, preciseRelativeLabel, runDurationMs, weekdayDateTime } from "./runs";
 
 const THEN_COUNT = 2;
 
@@ -17,10 +17,22 @@ function Label({ children }: { children: React.ReactNode }) {
 	return <span className="text-[12.5px] text-fg3">{children}</span>;
 }
 
+function Detail({ term, children }: { term: string; children: React.ReactNode }) {
+	return (
+		<div className="flex min-w-0 flex-col gap-1">
+			<dt className="text-[12.5px] text-fg3">{term}</dt>
+			<dd className="m-0 min-w-0 [overflow-wrap:anywhere]">{children}</dd>
+		</div>
+	);
+}
+
 /** When the job runs, its regions, the next times and the last run. */
 export function CronSchedule({
 	schedule,
 	timeZone,
+	image,
+	imageTitle,
+	command,
 	regions,
 	paused,
 	last,
@@ -32,6 +44,12 @@ export function CronSchedule({
 	schedule: string;
 	/** The IANA zone the schedule is read in. */
 	timeZone: string;
+	/** The image the job runs, short. */
+	image: string;
+	/** The full image reference. */
+	imageTitle: string;
+	/** The start command in one line; empty when the image's own applies. */
+	command: string;
 	/** The regions the job is set to run in. */
 	regions: readonly string[];
 	paused: boolean;
@@ -42,10 +60,10 @@ export function CronSchedule({
 	onChange: () => void;
 	onOpenRun: (runId: string) => void;
 }) {
-	const pref = useTimePreferences();
+	const pref = useCronTimePreferences();
 	const plain = describeSchedule(schedule);
 	const [nextMs, ...later] = upcoming;
-	const when = (ms: number) => formatDateTime(ms, false, false, pref);
+	const when = (ms: number) => weekdayDateTime(ms, pref);
 	const lastEnd = last === undefined ? undefined : maybeTsMs(last.finishedAt);
 	const lastDuration = last === undefined ? undefined : runDurationMs(last, nowMs);
 	return (
@@ -94,15 +112,34 @@ export function CronSchedule({
 						>
 							<Label>Last run</Label>
 							<span className="flex items-center gap-2.5">
-								<OutcomeBadge outcome={last.outcome} />
+								<OutcomeBadge outcome={last.outcome} attempts={last.attemptCount} />
 								{lastDuration !== undefined && (
 									<span className="font-mono text-[13px] text-fg2">{durationLabel(lastDuration)}</span>
 								)}
 							</span>
-							{lastEnd !== undefined && <span className="text-[12.5px] text-fg3">{relativeLabel(lastEnd, nowMs)}</span>}
+							{lastEnd !== undefined && (
+								<span className="text-[12.5px] text-fg3">
+									{when(lastEnd)}, {preciseRelativeLabel(lastEnd, nowMs)}
+								</span>
+							)}
 						</button>
 					)}
 				</div>
+				<dl className="m-0 mt-auto flex flex-wrap gap-x-8 gap-y-2 border-t border-line pt-4 text-[13px]">
+					<Detail term="Region">
+						<span className="font-mono">{regions.join(", ") || "—"}</span>
+					</Detail>
+					<Detail term="Image">
+						<span className="font-mono" title={imageTitle}>
+							{image === "" ? "—" : image}
+						</span>
+					</Detail>
+					{command !== "" && (
+						<Detail term="Start command">
+							<code className="rounded-[4px] bg-background px-1.5 py-px font-mono text-[12.5px]">{command}</code>
+						</Detail>
+					)}
+				</dl>
 				{runsInSeveralRegions(regions) && (
 					<Notice tone="warn" title="This job runs once per region">
 						{MULTI_REGION_NOTE}
@@ -128,7 +165,7 @@ export function CronSchedule({
 					<>
 						<div className="flex flex-col gap-0.5">
 							<span className="font-mono text-[20px] tracking-[-0.01em]">{when(nextMs)}</span>
-							<span className="text-[12.5px] text-fg3">{relativeLabel(nextMs, nowMs)}</span>
+							<span className="text-[12.5px] text-fg3">{preciseRelativeLabel(nextMs, nowMs)}</span>
 						</div>
 						{later.length > 0 && (
 							<div className="mt-1 flex flex-col border-t border-line pt-2.5" data-slot="cron-then">
@@ -136,7 +173,7 @@ export function CronSchedule({
 								{later.slice(0, THEN_COUNT).map((t) => (
 									<div key={t} className="flex h-[26px] items-center justify-between gap-2.5 text-[12.5px]">
 										<span className="font-mono">{when(t)}</span>
-										<span className="text-fg3">{relativeLabel(t, nowMs)}</span>
+										<span className="text-fg3">{preciseRelativeLabel(t, nowMs)}</span>
 									</div>
 								))}
 							</div>

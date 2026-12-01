@@ -1,7 +1,13 @@
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { describe, expect, test } from "bun:test";
-import { CronMissedReason, CronRunOutcome, CronRunSchema } from "@gen/loco/deployment/v1/cron_pb";
+import {
+	CronMissedReason,
+	CronRunOutcome,
+	CronRunAttemptSchema,
+	CronRunSchema,
+	CronRunTrigger,
+} from "@gen/loco/deployment/v1/cron_pb";
 
 import {
 	durationLabel,
@@ -11,6 +17,10 @@ import {
 	runDurationMs,
 	runLogQuery,
 	triggerLabel,
+	attemptDurationMs,
+	attemptOutcome,
+	preciseRelativeLabel,
+	runRegions,
 } from "./runs";
 
 describe("filterOutcomes", () => {
@@ -76,5 +86,61 @@ describe("logWindow", () => {
 	test("ends now for a run still going and starts a minute before now for one not started", () => {
 		expect(logWindow(10 * 60_000, undefined, 15 * 60_000)).toEqual({ from: 9 * 60_000, to: 15 * 60_000 });
 		expect(logWindow(undefined, undefined, 15 * 60_000)).toEqual({ from: 14 * 60_000, to: 15 * 60_000 });
+	});
+});
+
+describe("preciseRelativeLabel", () => {
+	const now = 1_000_000_000;
+	test("names the two largest units", () => {
+		expect(preciseRelativeLabel(now + (4 * 60 + 4) * 60_000, now)).toBe("in 4h 4m");
+		expect(preciseRelativeLabel(now + (28 * 60 + 5) * 60_000, now)).toBe("in 1d 4h");
+		expect(preciseRelativeLabel(now - (19 * 60 + 55) * 60_000, now)).toBe("19h 55m ago");
+		expect(preciseRelativeLabel(now + 12 * 60_000, now)).toBe("in 12m");
+	});
+});
+
+describe("triggerLabel", () => {
+	test("names the person who triggered a manual run", () => {
+		const run = create(CronRunSchema, {
+			trigger: CronRunTrigger.MANUAL,
+			outcome: CronRunOutcome.SUCCEEDED,
+			requestedBy: { id: "u1", name: "dev", email: "" },
+		});
+		expect(triggerLabel(run)).toBe("Manually triggered by dev");
+		expect(triggerLabel(create(CronRunSchema, { trigger: CronRunTrigger.SCHEDULE }))).toBe("Schedule");
+	});
+});
+
+describe("runRegions", () => {
+	test("sends every region as no region", () => {
+		expect(runRegions(["us-a", "us-b"], ["us-a", "us-b"])).toBeUndefined();
+		expect(runRegions(["us-b"], ["us-a", "us-b"])).toEqual(["us-b"]);
+	});
+});
+
+describe("attemptOutcome", () => {
+	test("reads an attempt by whether it finished and its exit code", () => {
+		const attempt = (finished: boolean, exitCode?: number) =>
+			create(CronRunAttemptSchema, {
+				...(finished ? { finishedAt: timestampFromMs(1) } : {}),
+				...(exitCode === undefined ? {} : { exitCode }),
+			});
+		expect(attemptOutcome(attempt(false))).toBe(CronRunOutcome.RUNNING);
+		expect(attemptOutcome(attempt(true, 0))).toBe(CronRunOutcome.SUCCEEDED);
+		expect(attemptOutcome(attempt(true, 137))).toBe(CronRunOutcome.FAILED);
+		expect(attemptOutcome(attempt(true))).toBe(CronRunOutcome.FAILED);
+	});
+});
+
+describe("attemptDurationMs", () => {
+	const at = (s: number) => timestampFromMs(s * 1000);
+	test("uses the attempt's own times, else the run's for one attempt", () => {
+		const own = create(CronRunAttemptSchema, { startedAt: at(10), finishedAt: at(50) });
+		const flat = create(CronRunAttemptSchema, { startedAt: at(10), finishedAt: at(10) });
+		const single = create(CronRunSchema, { startedAt: at(10), finishedAt: at(13), attempts: [flat] });
+		const several = create(CronRunSchema, { startedAt: at(10), finishedAt: at(13), attempts: [flat, own] });
+		expect(attemptDurationMs(own, several, 0)).toBe(40_000);
+		expect(attemptDurationMs(flat, single, 0)).toBe(3000);
+		expect(attemptDurationMs(flat, several, 0)).toBeUndefined();
 	});
 });

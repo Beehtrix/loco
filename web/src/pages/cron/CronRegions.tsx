@@ -1,7 +1,7 @@
 import { Section } from "@/components/design/Page";
 import { ResourceStatusBadge } from "@/components/design/StatusBadge";
 import { formatDateTime, maybeTsMs } from "@/lib/time";
-import { useTimePreferences } from "@/lib/useTimePreferences";
+import { useCronTimePreferences } from "./useCronTime";
 
 import { OutcomeBadge } from "./OutcomeBadge";
 import { durationLabel, relativeLabel, runDurationMs } from "./runs";
@@ -19,8 +19,8 @@ export function CronRegions({
 	nowMs: number;
 	onOpenRun: (runId: string) => void;
 }) {
-	const pref = useTimePreferences();
-	if (regions.length === 0) return null;
+	const pref = useCronTimePreferences();
+	if (regions.length < 2) return null;
 	return (
 		<Section title="Regions">
 			<ul aria-label="Regions" className="m-0 flex list-none flex-col p-0">
@@ -61,7 +61,7 @@ export function CronRegions({
 											onOpenRun(last.id);
 										}}
 									>
-										<OutcomeBadge outcome={last.outcome} />
+										<OutcomeBadge outcome={last.outcome} attempts={last.attemptCount} />
 										<span className="truncate text-fg3">
 											{lastEnd === undefined ? "" : relativeLabel(lastEnd, nowMs)}
 											{lastDuration === undefined ? "" : `, took ${durationLabel(lastDuration)}`}

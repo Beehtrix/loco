@@ -82,6 +82,24 @@ export function resourcePath(
 	return serializeResourceLink(workspacePath(orgId, workspaceId, `resource/${resourceId}`), link);
 }
 
+const RESOURCE_SCOPED_PARAMS = ["run", "runPage", "builds"];
+
+/** Where another resource of the same workspace opens while its sibling's page stays: the same sub-path, query and hash, less the parameters that name the old resource's runs and builds. */
+export function switchResourcePath(
+	location: { pathname: string; search: string; hash: string },
+	fromId: string,
+	toId: string,
+): string {
+	const params = new URLSearchParams(location.search);
+	for (const name of RESOURCE_SCOPED_PARAMS) params.delete(name);
+	const search = params.toString();
+	const segments = location.pathname.split("/");
+	const at = segments.findIndex((segment, i) => segment === fromId && segments[i - 1] === "resource");
+	if (at !== -1) segments[at] = toId;
+	const pathname = segments.join("/");
+	return `${pathname}${search === "" ? "" : `?${search}`}${location.hash}`;
+}
+
 export function withEnv(path: string, env: string | null): string {
 	return serializeEnv(path, { env });
 }
