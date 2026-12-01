@@ -166,7 +166,7 @@ The E2E suite builds the dashboard, API and proxy images, installs the CloudNati
 
 ## Platform telemetry
 
-`platformTelemetry.enabled: true` makes the API export its own traces and Go runtime metrics over OTLP/HTTP, and makes the observability proxy export workload-ingestion traces, Go runtime metrics and its ingest metrics by sending cluster (see [platform telemetry](../../docs/content/operations/platform-telemetry.md#watch-the-pipeline)). These SDK exporters send directly to the configured endpoint. System-only ingestion produces no proxy spans, so storing those traces cannot create an export loop.
+`platformTelemetry.enabled`, true by default, makes the API export its own traces and Go runtime metrics over OTLP/HTTP, and makes the observability proxy export workload-ingestion traces, Go runtime metrics and its ingest metrics by sending cluster (see [platform telemetry](../../docs/content/operations/platform-telemetry.md#watch-the-pipeline)). These SDK exporters send directly to the configured endpoint. System-only ingestion produces no proxy spans, so storing those traces cannot create an export loop.
 
 The chart installs two roles from the upstream OpenTelemetry collector chart:
 
@@ -187,15 +187,14 @@ The node collector runs in `loco-obs-control-plane`; change `nodeCollector.names
 
 Collector namespaces are kept when a role is disabled or the release is uninstalled, so deleting the namespace cannot discard the cluster collector's queued exports. Re-enabling the same role reuses its queue claims. Drain queued exports before explicitly deleting a collector namespace.
 
-`platformTelemetry.region` is required when enabled and identifies the control plane’s physical region as `loco.region` on every signal. It is independent of `defaultRegion`, which selects where new services deploy. Each API and proxy pod sets `service.instance.id` to its pod UID and `k8s.pod.name` to its pod name through `OTEL_RESOURCE_ATTRIBUTES`, which `api.env` and `obsProxy.ingest.env` then cannot set.
+`platformTelemetry.region` is required while platform telemetry is on, and the chart refuses to render without it. It identifies the control plane’s physical region as `loco.region` on every signal. It is independent of `defaultRegion`, which selects where new services deploy. Each API and proxy pod sets `service.instance.id` to its pod UID and `k8s.pod.name` to its pod name through `OTEL_RESOURCE_ATTRIBUTES`, which `api.env` and `obsProxy.ingest.env` then cannot set.
 
 ```yaml
 platformTelemetry:
-  enabled: true
   region: us-ca-1
 ```
 
-When the worker and control-plane charts share a Kubernetes cluster, use one node and cluster collection owner. Set both control-plane roles' `enabled` values to false and enable the worker chart's platform pipelines. Include the control-plane namespace in the worker's `global.platformTelemetry.namespaces` when it differs from the worker release namespace. This preserves customer telemetry and prevents duplicate kubelet and cluster-state collection.
+When the worker and control-plane charts share a Kubernetes cluster, each release runs its own collectors. The control-plane collectors' ClusterRoles and ClusterRoleBindings are named `loco-control-plane-node-collector` and `loco-control-plane-cluster-collector`, apart from the worker's. The control-plane collectors send the API, proxy and dashboard pods as `control-plane`, and the worker's node collector skips logs the control plane owns. Node metrics and node and cluster state are stored once per release, under both cluster IDs. Setting both control-plane roles' `enabled` values to false hands that collection to the worker, which stores the control-plane pods under the worker's cluster ID; include the control-plane namespace in the worker's `global.platformTelemetry.namespaces` when it differs from the worker release namespace.
 
 Without `platformTelemetry.exporter.endpoint`, the API and proxy send to `<release>-obs-proxy-ingest` on `obsProxy.ingest.httpPort`, which needs `obsProxy.enabled`. The node and cluster collectors use the internal `<release>-system-ingest` Service. The chart generates a token in the Secret `<release>-system-ingest-token`, keeps it across upgrades, and copies it into each enabled collector's namespace. The proxy receives it as `SYSTEM_INGEST_TOKEN`; the SDKs and collectors authenticate their exports with it. The proxy stores everything that token sends under the system tenant; see [platform telemetry](../../docs/content/operations/platform-telemetry.md).
 

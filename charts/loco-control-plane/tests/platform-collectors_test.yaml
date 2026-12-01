@@ -13,8 +13,28 @@ templates:
   - templates/obs-proxy-ingest-network-policy.yaml
   - charts/nodeCollector/templates/daemonset.yaml
   - charts/clusterCollector/templates/statefulset.yaml
+  - charts/nodeCollector/templates/clusterrole.yaml
+  - charts/nodeCollector/templates/clusterrolebinding.yaml
+  - charts/clusterCollector/templates/clusterrole.yaml
+  - charts/clusterCollector/templates/clusterrolebinding.yaml
 tests:
+  - it: names its collectors' cluster roles apart from a worker release on the same cluster
+    asserts:
+      - equal: {path: metadata.name, value: loco-control-plane-node-collector}
+        template: charts/nodeCollector/templates/clusterrole.yaml
+      - equal: {path: metadata.name, value: loco-control-plane-node-collector}
+        template: charts/nodeCollector/templates/clusterrolebinding.yaml
+      - equal: {path: roleRef.name, value: loco-control-plane-node-collector}
+        template: charts/nodeCollector/templates/clusterrolebinding.yaml
+      - equal: {path: metadata.name, value: loco-control-plane-cluster-collector}
+        template: charts/clusterCollector/templates/clusterrole.yaml
+      - equal: {path: metadata.name, value: loco-control-plane-cluster-collector}
+        template: charts/clusterCollector/templates/clusterrolebinding.yaml
+      - equal: {path: roleRef.name, value: loco-control-plane-cluster-collector}
+        template: charts/clusterCollector/templates/clusterrolebinding.yaml
   - it: installs no infrastructure collectors while platform telemetry is off
+    set:
+      platformTelemetry.enabled: false
     template: templates/platform-collectors.yaml
     asserts:
       - hasDocuments: {count: 0}
@@ -110,6 +130,7 @@ tests:
         template: templates/api-deployment.yaml
   - it: refuses an explicitly enabled node collector while the master switch is off
     set:
+      platformTelemetry.enabled: false
       nodeCollector.enabled: true
     template: templates/platform-collectors.yaml
     asserts:
@@ -117,6 +138,7 @@ tests:
           errorMessage: nodeCollector.enabled requires platformTelemetry.enabled
   - it: refuses an explicitly enabled cluster collector while the master switch is off
     set:
+      platformTelemetry.enabled: false
       clusterCollector.enabled: true
     template: templates/platform-collectors.yaml
     asserts:

@@ -28,7 +28,8 @@
 {{- $_ := set $feedback "log_conditions" (concat $feedback.log_conditions $settings.logs.exclude) -}}
 {{- end -}}
 {{- $export := .root.Values.global.exporter -}}
-{{- if and $settings.enabled (eq .name "clusterCollector") (or (ne (int $collector.Values.replicaCount) 1) $collector.Values.autoscaling.enabled) -}}
+{{- $invalidTopology := and $settings.enabled (eq .name "clusterCollector") (or (ne (int $collector.Values.replicaCount) 1) $collector.Values.autoscaling.enabled) -}}
+{{- if $invalidTopology -}}
 {{- fail "platform telemetry requires one clusterCollector replica with autoscaling disabled" -}}
 {{- end -}}
 {{- if and (eq .name "workloadCollector") $collector.Values.autoscaling.enabled -}}
@@ -63,7 +64,9 @@
 {{- end -}}
 {{- $attributes := list -}}
 {{- range $key, $value := dict "loco.installation.id" $settings.installation "k8s.cluster.name" $settings.cluster "deployment.environment.name" $settings.environment "loco.region" .root.Values.global.region "loco.telemetry.scope" "platform" "loco.collection.interval" $settings.collectionInterval -}}
+{{- if $value -}}
 {{- $attributes = append $attributes (dict "key" $key "value" $value "action" "upsert") -}}
+{{- end -}}
 {{- end -}}
 {{- $_ := set $config.processors "resource/platform" (dict "attributes" $attributes) -}}
 {{- include "loco-worker.collectorSelfTelemetry" (dict "config" $config "collector" $collector "interval" $settings.collectionInterval) -}}

@@ -174,7 +174,7 @@ api:
 # Loco's SDK telemetry, container logs, node usage, cluster state and Kubernetes events.
 # @schema additionalProperties: false
 platformTelemetry:
-  enabled: false
+  enabled: true
   # Days the system tenant keeps each signal: the proxy's SYSTEM_RETENTION_DAYS and the API's LOCO_SYSTEM_RETENTION_DAYS.
   # @schema minimum: 1
   retentionDays: 30
@@ -706,6 +706,9 @@ nodeCollector:
       maxRecombineLogSize: 102400
   clusterRole:
     create: true
+    name: loco-control-plane-node-collector
+    clusterRoleBinding:
+      name: loco-control-plane-node-collector
     rules:
       - apiGroups: [""]
         resources: [pods, namespaces, nodes]
@@ -880,6 +883,9 @@ clusterCollector:
     clusterMetrics: {enabled: true}
   clusterRole:
     create: true
+    name: loco-control-plane-cluster-collector
+    clusterRoleBinding:
+      name: loco-control-plane-cluster-collector
   extraVolumes:
     - name: exporter-token
       secret:

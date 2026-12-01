@@ -23,32 +23,26 @@ tests:
           path: data.relay
           pattern: 'collection_interval: 5m'
 
-  - it: requires an installation ID
+  - it: refuses platform telemetry without the cluster collector
     set:
-      global.platformTelemetry.installation: ""
+      clusterCollector.enabled: false
+    template: templates/collectors/platform-otlp.yaml
     asserts:
       - failedTemplate:
-          errorPattern: "/global/platformTelemetry/installation': minLength"
+          errorMessage: global.platformTelemetry.enabled requires clusterCollector.enabled
 
-  - it: requires a cluster name
+  - it: omits the identity attributes an operator leaves unset
     set:
-      global.platformTelemetry.cluster: ""
+      global.platformTelemetry: {installation: "", cluster: "", environment: ""}
+    template: templates/collectors/collector-configs.yaml
+    documentSelector: {path: metadata.name, value: cluster-collector}
     asserts:
-      - failedTemplate:
-          errorPattern: "/global/platformTelemetry/cluster': minLength"
-
-  - it: requires an environment
-    set:
-      global.platformTelemetry.environment: ""
-    asserts:
-      - failedTemplate:
-          errorPattern: "/global/platformTelemetry/environment': minLength"
-
-  - it: needs no identity while platform telemetry is off
-    set:
-      global.platformTelemetry: {enabled: false, installation: "", cluster: "", environment: ""}
-    asserts:
-      - notFailedTemplate: {}
+      - notMatchRegex:
+          path: data.relay
+          pattern: 'loco\.installation\.id|key: k8s\.cluster\.name|deployment\.environment\.name'
+      - matchRegex:
+          path: data.relay
+          pattern: 'key: loco\.region\n\s+value: local-1'
 
   - it: names the platform service only on the node collector's platform pipelines
     template: templates/collectors/collector-configs.yaml
