@@ -1,21 +1,36 @@
+import http.server
 import json
+import re
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
-from helpers import chart_values, post_otlp, read_output, render_chart, run_collector
-from test_platform_telemetry import platform_pipeline_config
+from helpers import (
+    chart_values,
+    post_otlp,
+    read_output,
+    render_chart,
+    run_collector,
+    wait_for,
+)
+from test_platform_telemetry import own_metrics, platform_pipeline_config
+
+
+def yaml_document(text):
+    return json.loads(
+        subprocess.check_output(["yq", "-o=json", ".", "-"], input=text, text=True)
+    )
 
 
 def control_plane_config(documents, name):
-    relay = next(
-        document["data"]["relay"]
-        for document in documents
-        if document["kind"] == "ConfigMap"
-        and document["metadata"]["name"] == "loco-control-plane-" + name
-    )
-    return json.loads(
-        subprocess.check_output(["yq", "-o=json", ".", "-"], input=relay, text=True)
+    return yaml_document(
+        next(
+            document["data"]["relay"]
+            for document in documents
+            if document["kind"] == "ConfigMap"
+            and document["metadata"]["name"] == "loco-control-plane-" + name
+        )
     )
 
 
@@ -42,10 +57,10 @@ def test_control_plane_log_opt_out_keeps_node_metrics_cluster_state_and_events()
     )
     node = control_plane_config(documents, "node-collector")
     cluster = control_plane_config(documents, "cluster-collector")
-    assert set(node["service"]["pipelines"]) == {"metrics"}
-    assert set(node["receivers"]) == {"kubeletstats"}
-    assert set(cluster["service"]["pipelines"]) == {"metrics", "logs"}
-    assert set(cluster["receivers"]) == {"k8s_cluster", "k8sobjects"}
+    assert set(node["service"]["pipelines"]) == {"metrics", "metrics/self"}
+    assert set(node["receivers"]) == {"kubeletstats", "otlp/self"}
+    assert set(cluster["service"]["pipelines"]) == {"metrics", "logs", "metrics/self"}
+    assert set(cluster["receivers"]) == {"k8s_cluster", "k8sobjects", "otlp/self"}
     assert any(document["kind"] == "DaemonSet" for document in documents)
 
 
@@ -86,14 +101,14 @@ def test_control_plane_collector_delegation_retains_sdk_exports():
         (
             "node-collector",
             "nodeCollector",
-            {"file_log", "kubeletstats"},
-            {"logs", "metrics"},
+            {"file_log", "kubeletstats", "otlp/self"},
+            {"logs", "metrics", "metrics/self"},
         ),
         (
             "cluster-collector",
             "clusterCollector",
-            {"k8s_cluster", "k8sobjects"},
-            {"logs", "metrics"},
+            {"k8s_cluster", "k8sobjects", "otlp/self"},
+            {"logs", "metrics", "metrics/self"},
         ),
     ],
 )
@@ -369,3 +384,81 @@ def test_platform_log_exclusions_use_storage_identity_and_host_rules(
     assert received == expected
     rules = "custom host rules" if custom else "shipped defaults"
     print(f"{chart}: {rules}; exported bodies: {received}")
+
+
+@pytest.mark.parametrize("name", ["node-collector", "cluster-collector"])
+def test_control_plane_collectors_own_metrics_arrive_as_control_plane_telemetry(
+    tmp_path, name
+):
+    documents = render_chart(
+        "loco-control-plane",
+        {"platformTelemetry": {"enabled": True, "region": "test-region"}},
+    )
+    received = own_metrics(
+        control_plane_config(documents, name), tmp_path, chart="loco-control-plane"
+    )
+    assert "otelcol_process_uptime" in {metric for _, metric in received}
+    for attributes, _ in received:
+        assert attributes["service.name"] == name
+        assert attributes["k8s.cluster.name"] == "control-plane"
+        assert attributes["loco.region"] == "test-region"
+
+
+def test_gateway_tracing_sends_its_own_metrics_to_the_proxy_with_the_system_token(
+    tmp_path,
+):
+    documents = render_chart(
+        "loco-control-plane",
+        {"platformTelemetry": {"enabled": True, "region": "test-region"}},
+    )
+    config = yaml_document(
+        next(
+            document["data"]["config.yaml"]
+            for document in documents
+            if document["kind"] == "ConfigMap"
+            and document["metadata"]["name"] == "loco-control-plane-gateway-tracing"
+        )
+    )
+    received = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, self.headers["Authorization"], body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-protobuf")
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Proxy)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    (reader,) = config["service"]["telemetry"]["metrics"]["readers"]
+    reader["periodic"]["interval"] = 500
+    exporter = reader["periodic"]["exporter"]["otlp"]
+    proxy = f"host.docker.internal:{server.server_port}"
+    exporter["endpoint"] = re.sub(r"127\.0\.0\.1:\d+", proxy, exporter["endpoint"])
+    try:
+        with run_collector(
+            tmp_path,
+            config,
+            "cluster-collector",
+            "--env",
+            "SYSTEM_INGEST_TOKEN=system-token",
+            "--env",
+            "POD_NAME=proxy-0",
+            "--add-host",
+            "host.docker.internal:host-gateway",
+            chart="loco-control-plane",
+        ) as collector:
+            wait_for(collector, lambda: received)
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    path, authorization, body = received[0]
+    assert path == "/v1/metrics"
+    assert authorization == "Bearer system-token"
+    assert b"gateway-tracing" in body and b"proxy-0" in body

@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
@@ -27,21 +26,7 @@ const (
 	rejectionMessagePrefix = "rejected records this cluster may not write: "
 	rejectionSeparator     = ", "
 	rejectionCountSep      = "="
-
-	rejectedRecordsMetric = "loco_ingest_rejected_records_total"
-	rejectedRecordsHelp   = "Telemetry records dropped because the sending cluster may not write them to their tenant."
-	clusterLabel          = "cluster"
-	reasonLabel           = "reason"
 )
-
-func newRejectedRecords(registerer prometheus.Registerer) *prometheus.CounterVec {
-	counter := prometheus.NewCounterVec(
-		prometheus.CounterOpts{Name: rejectedRecordsMetric, Help: rejectedRecordsHelp},
-		[]string{clusterLabel, reasonLabel},
-	)
-	registerer.MustRegister(counter)
-	return counter
-}
 
 type tenancyFilter struct {
 	ctx       context.Context
@@ -91,12 +76,6 @@ func (f *tenancyFilter) message() string {
 		parts = append(parts, string(reason)+rejectionCountSep+count)
 	}
 	return rejectionMessagePrefix + strings.Join(parts, rejectionSeparator)
-}
-
-func (f *tenancyFilter) record(counter *prometheus.CounterVec) {
-	for reason, count := range f.counts {
-		counter.WithLabelValues(f.admission.ClusterID, string(reason)).Add(float64(count))
-	}
 }
 
 // stamp sets the cluster and the days to keep each resource's records of one signal, replacing

@@ -30,6 +30,13 @@ export const getClusterOperations = ClusterAdminService.method.getClusterOperati
 export const listClusterNodes = ClusterAdminService.method.listClusterNodes;
 
 /**
+ * Lists when Loco last stored telemetry from the control plane and every cluster not removed.
+ *
+ * @generated from rpc loco.cluster.v1.ClusterAdminService.ListTelemetryFreshness
+ */
+export const listTelemetryFreshness = ClusterAdminService.method.listTelemetryFreshness;
+
+/**
  * @generated from rpc loco.cluster.v1.ClusterAdminService.GetNodeAllocations
  */
 export const getNodeAllocations = ClusterAdminService.method.getNodeAllocations;

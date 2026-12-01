@@ -186,9 +186,34 @@ with session(repo / "tests/ui/out/system") as browser:
         expect(page).to_have_url(re.compile("^" + re.escape(ui + origin)))
         expect(page.locator('[data-slot="system-tag"]')).to_have_count(0)
 
-    page.goto(ui + "/system/clusters")
+    # Each cluster shows when Loco last stored its telemetry, or Never.
+    with expect_rpc(page, "ListClusters", lambda body: True) as fleet:
+        page.goto(ui + "/system/clusters")
+    ids = {c["name"]: c["id"] for c in fleet.value.json()["clusters"]}
+    page.route(
+        "**/loco.cluster.v1.ClusterAdminService/ListTelemetryFreshness",
+        lambda route: route.fulfill(
+            json={
+                "clusters": [
+                    {
+                        "clusterId": ids["us-ca-1"],
+                        "lastReceivedAt": "2026-01-02T03:04:05Z",
+                        "stale": True,
+                    },
+                    {"clusterId": ids["us-ca-1-builds"]},
+                ]
+            }
+        ),
+    )
+    page.reload()
     expect(page.get_by_role("heading", name="Clusters", exact=True)).to_be_visible()
     table = page.get_by_role("table", name="Clusters", exact=True)
+    us_ca = table.get_by_role("row", name="Open us-ca-1", exact=True)
+    expect(us_ca.locator('time[datetime="2026-01-02T03:04:05.000Z"]')).to_be_visible()
+    expect(us_ca).to_contain_text("Stale")
+    expect(
+        table.get_by_role("row", name="Open us-ca-1-builds", exact=True)
+    ).to_contain_text("Never")
     expect(table.get_by_role("row", name="Open us-ca-1", exact=True)).to_contain_text(
         "Healthy"
     )

@@ -2,22 +2,20 @@ import { useTimePreferences } from "@/lib/useTimePreferences";
 import { useQuery, useTransport } from "@connectrpc/connect-query";
 import { listClusters } from "@gen/loco/cluster/v1/cluster-ClusterAdminService_connectquery";
 import { useQueries } from "@tanstack/react-query";
-import { queryMetrics } from "@gen/loco/observability/v1/observability-ObservabilityService_connectquery";
 import { ScrollTextIcon, WaypointsIcon } from "lucide-react";
 
-import { ErrorState } from "@/components/design/ErrorState";
 import { Section } from "@/components/design/Page";
-import { Skeleton } from "@/components/design/Skeleton";
 import { metricsQueryOptions } from "@/hooks/useQueryMetrics";
 import { isUnimplemented } from "@/lib/error-handler";
 import { aroundWindow, resolveWindow, windowSpan } from "@/lib/obs-time";
 import { maybeTsMs, formatHourMinute } from "@/lib/time";
 
 import { seriesColor, useObs, useObsNow } from "./context";
-import { MetricChart, type ChartSeries, type PinAction } from "./MetricChart";
+import type { ChartSeries, PinAction } from "./MetricChart";
 import { ObsHero } from "./ObsEmpty";
 import { QueryBar, type ValueCounts } from "./QueryBar";
 import {
+	chartQueries,
 	lineColor,
 	namedSeries,
 	scopes,
@@ -26,10 +24,11 @@ import {
 	visibleGroups,
 	type SystemChart,
 } from "./system-metrics";
+import { SystemChartCard } from "./SystemChartCard";
+import { TelemetryPipeline } from "./TelemetryPipeline";
 import { ViewHeader } from "./ViewHeader";
 
 const NOW_TICK_MS = 60_000;
-const CHART_HEIGHT = 190;
 
 /** The charts of the metrics Loco's own components export, grouped by component. */
 export function SystemMetricsView() {
@@ -62,41 +61,53 @@ export function SystemMetricsView() {
 	const charts = groups.flatMap((group) =>
 		group.charts.map((chart) => ({ group, chart, key: `${group.key}/${chart.key}` })),
 	);
+	const requests = charts.flatMap(({ group, chart }, index) =>
+		chartQueries(chart, group).flatMap((query, q) => scoped.map((scope) => ({ index, q, group, scope, query }))),
+	);
 	const results = useQueries({
-		queries: charts.flatMap(({ group, chart }) =>
-			scoped.map((scope) =>
-				metricsQueryOptions(transport, {
-					workspaceId: "",
-					installation: true,
-					environmentId: "",
-					resourceIds: [],
-					spanMs,
-					endMs,
-					metricName: chart.metric,
-					aggregation: chart.aggregation,
-					regions: scope.regions,
-					byRegion: scope.byRegion,
-					attributes: group.component === null ? scope.attributes : { component: group.component, ...scope.attributes },
-					groupBy: group.split,
-					topGroups: TOP_GROUPS,
-				}),
-			),
+		queries: requests.map(({ group, scope, query }) =>
+			metricsQueryOptions(transport, {
+				workspaceId: "",
+				installation: true,
+				environmentId: "",
+				resourceIds: [],
+				spanMs,
+				endMs,
+				metricName: query.metric,
+				aggregation: query.aggregation,
+				regions: scope.regions,
+				byRegion: scope.byRegion,
+				attributes: group.component === null ? scope.attributes : { component: group.component, ...scope.attributes },
+				attributeIn: query.attributeIn,
+				groupBy: query.split,
+				topGroups: TOP_GROUPS,
+			}),
 		),
 	});
-	const resultsOf = (index: number) => results.slice(index * scoped.length, (index + 1) * scoped.length);
+	const resultsOf = (index: number) => results.filter((_, i) => requests[i]?.index === index);
 	const seriesOf = (index: number): ChartSeries[] => {
 		const entry = charts[index];
 		if (entry === undefined) return [];
-		const data = scoped.map((scope, i) => ({ scope, series: resultsOf(index)[i]?.data ?? [] }));
-		return namedSeries(data, entry.group.split, clusterNames).map(({ key, name, series }) => ({
+		const lines = chartQueries(entry.chart, entry.group).flatMap((query, q) => {
+			const data = requests.flatMap((r, i) =>
+				r.index === index && r.q === q ? [{ scope: r.scope, series: results[i]?.data ?? [] }] : [],
+			);
+			return namedSeries(data, query.split, clusterNames).map(({ key, name, series }) => ({
+				key: `${String(q)}/${key}`,
+				name: query.ceiling === null ? name : `${name} · ${query.ceiling}`,
+				series,
+				dashed: query.ceiling !== null,
+			}));
+		});
+		return lines.map(({ key, name, series, dashed }) => ({
 			key,
 			name,
 			color: seriesColor(lineColor(key)),
-			dashed: false,
+			dashed,
 			limits: [],
 			points: series.points.flatMap((p) => {
 				const t = maybeTsMs(p.timestamp);
-				return t === undefined ? [] : [{ t, v: p.value }];
+				return t === undefined ? [] : [{ t, v: p.value * (entry.chart.scale ?? 1) }];
 			}),
 		}));
 	};
@@ -137,54 +148,20 @@ export function SystemMetricsView() {
 		);
 	}
 
-	const card = (chart: SystemChart, index: number) => {
-		const series = seriesOf(index);
-		const chartResults = resultsOf(index);
-		const failed = chartResults.find((r) => r.error !== null && !r.isFetching)?.error ?? null;
-		const loading = failed === null && chartResults.some((r) => r.isLoading);
-		return (
-			<section
-				key={charts[index]?.key}
-				aria-label={chart.title}
-				className="flex min-w-0 flex-col gap-3.5 rounded-card bg-panel px-5 pt-[18px] pb-4"
-			>
-				<div className="flex items-baseline gap-2">
-					<h3 className="m-0 text-[15px] font-medium tracking-[-0.01em]">{chart.title}</h3>
-					<span className="font-mono text-[12px] text-fg3">{chart.noun}</span>
-				</div>
-				{failed !== null ? (
-					<ErrorState
-						error={failed}
-						what={chart.title}
-						rpc={queryMetrics}
-						onRetry={async () => await Promise.all(chartResults.map(async (r) => await r.refetch()))}
-					/>
-				) : loading ? (
-					<Skeleton className="w-full" style={{ height: CHART_HEIGHT }} />
-				) : series.every((s) => s.points.length === 0) ? (
-					<div
-						className="flex items-center justify-center rounded-lg border border-dashed border-line2 text-sm text-fg3"
-						style={{ height: CHART_HEIGHT }}
-					>
-						No data in this range
-					</div>
-				) : (
-					<MetricChart
-						title={chart.title}
-						series={series}
-						from={from}
-						to={to}
-						fmt={chart.format}
-						unit={chart.unit}
-						highlight={null}
-						markers={[]}
-						height={CHART_HEIGHT}
-						actions={actions}
-					/>
-				)}
-			</section>
-		);
-	};
+	const card = (chart: SystemChart, index: number) => (
+		<SystemChartCard
+			key={charts[index]?.key}
+			title={chart.title}
+			noun={chart.noun}
+			unit={chart.unit}
+			format={chart.format}
+			series={seriesOf(index)}
+			results={resultsOf(index)}
+			from={from}
+			to={to}
+			actions={actions}
+		/>
+	);
 
 	return (
 		<>
@@ -198,6 +175,18 @@ export function SystemMetricsView() {
 					</div>
 				</Section>
 			))}
+			{groups.some((g) => g.component === null) && (
+				<TelemetryPipeline
+					scopes={scoped}
+					spanMs={spanMs}
+					endMs={endMs}
+					from={from}
+					to={to}
+					clusterNames={clusterNames}
+					clusterRegions={new Map((clusters.data?.clusters ?? []).map((c) => [c.id, c.region]))}
+					actions={actions}
+				/>
+			)}
 		</>
 	);
 }

@@ -1,18 +1,58 @@
-import type { Cluster } from "@gen/loco/cluster/v1/cluster_pb";
+import type { ConnectError } from "@connectrpc/connect";
+import type { Cluster, ClusterFreshness } from "@gen/loco/cluster/v1/cluster_pb";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { Badge } from "@/components/design/Badge";
 import { CellText, DataTable, useDataTable, type DataColumn } from "@/components/design/DataTable";
+import { useNow } from "@/hooks/useNow";
+import { getErrorMessage } from "@/lib/error-handler";
+import { agoLabel, maybeTsMs } from "@/lib/time";
 import { agentBehind, clusterPath, ROLE_LABEL, type ClusterState } from "@/lib/system";
 
 import { CapacityCell } from "./Capacity";
 import { ClusterRowMenu } from "./ClusterActions";
 import { ClusterStateBadge, SystemTime } from "./shared";
+import { useTelemetryFreshness } from "./useTelemetryFreshness";
+
+const NOW_TICK_MS = 60_000;
 
 export interface ClusterRow {
 	cluster: Cluster;
 	state: ClusterState;
+}
+
+/** How long ago Loco last stored telemetry from a cluster, marked stale past a few collection intervals. */
+export function LastTelemetry({
+	freshness,
+	error,
+}: {
+	freshness: ClusterFreshness | undefined;
+	error: ConnectError | null;
+}) {
+	const now = useNow(NOW_TICK_MS).getTime();
+	if (error !== null) {
+		return (
+			<span className="text-bad-fg" title={getErrorMessage(error)}>
+				Unavailable
+			</span>
+		);
+	}
+	const ms = maybeTsMs(freshness?.lastReceivedAt);
+	if (freshness === undefined) return <span className="text-fg3">—</span>;
+	if (ms === undefined) return <span className="text-fg3">Never</span>;
+	return (
+		<span className="flex min-w-0 items-center gap-2">
+			<time dateTime={new Date(ms).toISOString()} title={new Date(ms).toISOString()} className="text-[13px]">
+				{agoLabel(ms, now)}
+			</time>
+			{freshness.stale && (
+				<Badge tone="warn" size="sm">
+					Stale
+				</Badge>
+			)}
+		</span>
+	);
 }
 
 export function AgentVersion({ cluster, apiVersion }: { cluster: Cluster; apiVersion: string }) {
@@ -29,7 +69,11 @@ export function AgentVersion({ cluster, apiVersion }: { cluster: Cluster; apiVer
 	);
 }
 
-function columns(apiVersion: string, canChange: boolean): DataColumn<ClusterRow>[] {
+function columns(
+	apiVersion: string,
+	canChange: boolean,
+	freshness: { byCluster: ReadonlyMap<string, ClusterFreshness>; error: ConnectError | null },
+): DataColumn<ClusterRow>[] {
 	return [
 		{
 			id: "name",
@@ -77,6 +121,16 @@ function columns(apiVersion: string, canChange: boolean): DataColumn<ClusterRow>
 			meta: { hideOnMobile: true },
 			cell: ({ row: { original: r } }) => <SystemTime ts={r.cluster.lastHeartbeat} />,
 		},
+		{
+			id: "telemetry",
+			header: "Last telemetry",
+			size: 190,
+			minSize: 150,
+			meta: { hideOnMobile: true },
+			cell: ({ row: { original: r } }) => (
+				<LastTelemetry freshness={freshness.byCluster.get(r.cluster.id)} error={freshness.error} />
+			),
+		},
 		...(canChange
 			? [
 					{
@@ -110,8 +164,10 @@ export function ClusterTable({
 	label: string;
 }) {
 	const navigate = useNavigate();
+	const freshness = useTelemetryFreshness();
+	const byCluster = new Map((freshness.data?.clusters ?? []).map((c) => [c.clusterId, c]));
 	const table = useDataTable("system-clusters", {
-		columns: columns(apiVersion, canChange),
+		columns: columns(apiVersion, canChange, { byCluster, error: freshness.error }),
 		data: rows,
 		getRowId: (r) => r.cluster.id,
 	});

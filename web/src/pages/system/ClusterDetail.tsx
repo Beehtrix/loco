@@ -13,8 +13,9 @@ import { Capacity } from "./Capacity";
 import { ClusterNodes } from "./ClusterNodes";
 import { ClusterOperations } from "./ClusterOperations";
 import { ClusterActionButtons } from "./ClusterActions";
-import { AgentVersion } from "./ClusterTable";
+import { AgentVersion, LastTelemetry } from "./ClusterTable";
 import { ClusterStateBadge, SystemTime, useFleet } from "./shared";
+import { useTelemetryFreshness } from "./useTelemetryFreshness";
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
 	return (
@@ -28,6 +29,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 export function SystemClusterDetail() {
 	const { clusterId = "" } = useParams();
 	const fleet = useFleet();
+	const freshness = useTelemetryFreshness(clusterId);
 	const canChange = systemAccess(useMyScopes().scopes) === "admin";
 	if (fleet.isLoading) return <PageLoading />;
 	if (fleet.error !== null) {
@@ -73,6 +75,12 @@ export function SystemClusterDetail() {
 					</Fact>
 					<Fact label="Last heartbeat">
 						<SystemTime ts={cluster.lastHeartbeat} />
+					</Fact>
+					<Fact label="Last telemetry">
+						<LastTelemetry
+							freshness={freshness.data?.clusters.find((c) => c.clusterId === cluster.id)}
+							error={freshness.error}
+						/>
 					</Fact>
 					{cluster.removedAt !== undefined && (
 						<Fact label="Removed">

@@ -58,6 +58,7 @@ def test_platform_only_keeps_only_platform_pipelines():
         assert set(config["service"]["pipelines"]) <= {
             "metrics/platform",
             "metrics/capacity",
+            "metrics/self",
             "logs/platform",
             "traces/platform",
         }
@@ -75,7 +76,13 @@ def test_application_pipelines_keep_their_configuration(
                     *settings["processors"],
                     "filter/workload_logs",
                 ]
-            assert configured_relays[name]["service"]["pipelines"][pipeline] == expected
+            actual = dict(configured_relays[name]["service"]["pipelines"][pipeline])
+            actual["processors"] = [
+                step
+                for step in actual["processors"]
+                if step != "filter/platform_copies"
+            ]
+            assert actual == expected
 
 
 def test_platform_log_opt_out_retains_workloads_metrics_events_and_traces():
@@ -187,9 +194,13 @@ def test_platform_pipelines_use_the_operators_endpoint_when_set():
     )
     for name, config in configs.items():
         for pipeline, settings in config["service"]["pipelines"].items():
-            platform = pipeline.endswith("/platform") or pipeline == "metrics/capacity"
+            platform = pipeline.endswith("/platform") or pipeline in {
+                "metrics/capacity",
+                "metrics/self",
+            }
             want = "otlp_http/platform" if platform else "otlp_http"
             assert settings["exporters"] == [want], (name, pipeline)
+        assert "filter/platform_copies" not in config["processors"], name
     for name in ("node-collector-agent", "cluster-collector"):
         own = configs[name]["exporters"]["otlp_http/platform"]
         assert own["endpoint"] == endpoint
@@ -294,6 +305,12 @@ def test_controller_runtime_metrics_pass_the_platform_metrics_pipeline(
 ):
     cluster = configured_relays["cluster-collector"]
     config = platform_pipeline_config(cluster, "metrics/platform")
+    # Kubernetes enrichment needs an API server and matches no pod on these resources.
+    processors = config["service"]["pipelines"]["metrics"]["processors"]
+    processors[:] = [
+        name for name in processors if not name.startswith("k8s_attributes")
+    ]
+    config["processors"] = {name: config["processors"][name] for name in processors}
     point = {"timeUnixNano": "1", "asDouble": 1}
     controller = {"key": "controller", "value": {"stringValue": "application"}}
 
@@ -706,3 +723,146 @@ def test_capacity_scrape_preserves_membership_and_timestamps(
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def own_metrics(config, tmp_path, chart="loco-worker"):
+    """Run the collector's metrics/self pipeline with its telemetry, reading every half second; return what it exports."""
+    pipeline = config["service"]["pipelines"]["metrics/self"]
+    telemetry = json.loads(json.dumps(config["service"]["telemetry"]))
+    telemetry["metrics"]["readers"][0]["periodic"]["interval"] = 500
+    test_config = {
+        "receivers": {"otlp/self": config["receivers"]["otlp/self"]},
+        "processors": {
+            name: config["processors"][name] for name in pipeline["processors"]
+        },
+        "exporters": {"file": {"path": "/data/output.json", "flush_interval": "100ms"}},
+        "service": {
+            "telemetry": telemetry,
+            "pipelines": {"metrics/self": {**pipeline, "exporters": ["file"]}},
+        },
+    }
+    with run_collector(
+        tmp_path,
+        test_config,
+        "cluster-collector",
+        "--env",
+        "OTEL_K8S_POD_NAME=collector-0",
+        chart=chart,
+    ) as collector:
+        return read_output(
+            collector,
+            lambda document: [
+                (
+                    {
+                        item["key"]: item["value"]["stringValue"]
+                        for item in metrics["resource"]["attributes"]
+                    },
+                    metric["name"],
+                )
+                for metrics in document["resourceMetrics"]
+                for scope in metrics["scopeMetrics"]
+                for metric in scope["metrics"]
+            ],
+            2,
+        )
+
+
+@pytest.mark.parametrize(
+    "name,role",
+    [
+        ("node-collector-agent", "node-collector"),
+        ("workload-collector", "workload-collector"),
+        ("cluster-collector", "cluster-collector"),
+    ],
+)
+def test_a_collectors_own_metrics_arrive_as_platform_telemetry_of_its_cluster(
+    configured_relays, tmp_path, name, role
+):
+    received = own_metrics(configured_relays[name], tmp_path)
+    names = {metric for _, metric in received}
+    assert "otelcol_process_uptime" in names
+    assert "otelcol_process_memory_rss" not in names
+    for attributes, _ in received:
+        assert attributes["service.name"] == role
+        assert attributes["k8s.pod.name"] == "collector-0"
+        assert attributes["k8s.cluster.name"] == "test-cluster"
+        assert attributes["loco.telemetry.scope"] == "platform"
+
+
+@pytest.mark.parametrize("name", ["node-collector-agent", "cluster-collector"])
+def test_kubernetes_metrics_are_stored_once(configured_relays, tmp_path, name):
+    config = configured_relays[name]
+    routes = {"metrics": "application", "metrics/platform": "platform"}
+    processors = {}
+    pipelines = {}
+    for pipeline, route in routes.items():
+        steps = [
+            step
+            for step in config["service"]["pipelines"][pipeline]["processors"]
+            if step.startswith("filter/")
+        ]
+        processors.update({step: config["processors"][step] for step in steps})
+        processors[f"resource/{route}"] = {
+            "attributes": [{"key": "route", "value": route, "action": "upsert"}]
+        }
+        pipelines[pipeline] = {
+            "receivers": ["otlp"],
+            "processors": [*steps, f"resource/{route}"],
+            "exporters": ["file"],
+        }
+    test_config = {
+        "receivers": {"otlp": {"protocols": {"http": {"endpoint": "0.0.0.0:4318"}}}},
+        "processors": processors,
+        "exporters": {"file": {"path": "/data/output.json", "flush_interval": "100ms"}},
+        "service": {"pipelines": pipelines},
+    }
+    namespaces = [None, "kube-system", RELEASE_NAMESPACE, "loco-ws-tenant"]
+
+    def resource(namespace):
+        attributes = [{"key": "probe", "value": {"stringValue": str(namespace)}}]
+        if namespace:
+            attributes.append(
+                {"key": "k8s.namespace.name", "value": {"stringValue": namespace}}
+            )
+        return {
+            "resource": {"attributes": attributes},
+            "scopeMetrics": [
+                {
+                    "metrics": [
+                        {
+                            "name": "k8s.pod.cpu.usage",
+                            "gauge": {
+                                "dataPoints": [{"timeUnixNano": "1", "asDouble": 1}]
+                            },
+                        }
+                    ]
+                }
+            ],
+        }
+
+    with run_collector(tmp_path, test_config, name) as collector:
+        post_otlp(
+            collector,
+            "metrics",
+            {"resourceMetrics": [resource(namespace) for namespace in namespaces]},
+        )
+        received = read_output(
+            collector,
+            lambda document: [
+                {
+                    item["key"]: item["value"]["stringValue"]
+                    for item in metrics["resource"]["attributes"]
+                }
+                for metrics in document["resourceMetrics"]
+            ],
+            len(namespaces),
+        )
+    stored = sorted((item["probe"], item["route"]) for item in received)
+    assert stored == sorted(
+        [
+            ("None", "platform"),
+            ("kube-system", "platform"),
+            (RELEASE_NAMESPACE, "platform"),
+            ("loco-ws-tenant", "application"),
+        ]
+    )

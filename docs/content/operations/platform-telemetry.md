@@ -9,8 +9,9 @@ Platform telemetry is the logs, metrics and traces Loco's own components produce
 | Source | Signals | Turned on by |
 | --- | --- | --- |
 | Control-plane gateway | Request traces linked to API spans, as `loco-gateway`; `gateway.tracing.samplingRate` defaults to 100 percent | `platformTelemetry.enabled` with the built-in system ingest |
-| API | Traces of requests and RPCs, with a client span for each PostgreSQL and ClickHouse query; Go runtime metrics | `loco-control-plane` value `platformTelemetry.enabled` |
-| Observability proxy | Workload ingestion traces, including the storage write and record counts; telemetry purges, with a client span for each ClickHouse delete | `loco-control-plane` value `platformTelemetry.enabled` |
+| API | Traces of requests and RPCs, with a client span for each PostgreSQL and ClickHouse query; Go runtime metrics; `rpc.server.call.duration` for unary RPCs by method and status code; the PostgreSQL pool's `pgxpool.*` connection and wait metrics | `loco-control-plane` value `platformTelemetry.enabled` |
+| Observability proxy | Workload ingestion traces, including the storage write and record counts; telemetry purges, with a client span for each ClickHouse delete; ingest metrics by sending cluster; Go runtime metrics | `loco-control-plane` value `platformTelemetry.enabled` |
+| Every Loco collector and the gateway tracing collector | Their own queue size and capacity, dropped and refused records, memory limiter refusals and uptime | `platformTelemetry.enabled` or `global.platformTelemetry.enabled` |
 | Control-plane `nodeCollector` | API and observability proxy container stdout logs; node, pod and container usage from the kubelet | `platformTelemetry.enabled`; logs can be disabled separately |
 | Control-plane `clusterCollector` | Kubernetes cluster state, node capacity and conditions, and events | `platformTelemetry.enabled` |
 | Application and build controllers | Traces of reconciles and Kubernetes API calls, controller-runtime metrics (reconciles, work queues, client requests), Go runtime metrics | `loco-worker` value `global.platformTelemetry.enabled` |
@@ -23,7 +24,7 @@ The control-plane chart installs `nodeCollector` and `clusterCollector` when `pl
 
 The worker chart uses the same role names with its own configuration. `workloadCollector` receives application and Envoy OTLP telemetry; it is enabled independently of platform telemetry. The controllers send platform SDK telemetry to `clusterCollector`. `global.platformTelemetry.logs.enabled: false` disables only platform stdout forwarding; customer logs, metrics and traces remain enabled.
 
-The proxy traces admitted, decoded batches that retain at least one non-system record after tenancy filtering. HTTP and gRPC use the same ingestion path. It starts a root span rather than adopting a span from the submitted telemetry; attributes report accepted and rejected record counts, and a storage failure marks the span as an error. Health checks, authentication failures and decoding failures do not produce proxy spans. A telemetry purge the API requests continues the API's trace: the proxy records a server span for the call and a client span for the delete on each telemetry table. A purge call without a valid purge token records no span. Proxy logs remain on standard output; the setting does not enable a proxy OTLP log exporter or runtime metric exporter.
+The proxy traces admitted, decoded batches that retain at least one non-system record after tenancy filtering. HTTP and gRPC use the same ingestion path. It starts a root span rather than adopting a span from the submitted telemetry; attributes report accepted and rejected record counts, and a storage failure marks the span as an error. Health checks, authentication failures and decoding failures do not produce proxy spans. A telemetry purge the API requests continues the API's trace: the proxy records a server span for the call and a client span for the delete on each telemetry table. A purge call without a valid purge token records no span. Proxy logs remain on standard output; the setting does not enable a proxy OTLP log exporter.
 
 System-only batches produce no proxy spans, whether authenticated with the system ingest token or sent through a worker's platform pipelines. A mixed batch produces one ingestion span when it retains workload records. When that span returns to the proxy as system telemetry, ingestion stores it without generating another span. Loco's own SDK resources always carry `loco.telemetry.scope=platform`, even when operator resource attributes try to replace it. External collectors forwarding these signals back with a worker token must preserve that platform resource marker; arbitrary identity rewriting is outside this guarantee. With the marker preserved, self-ingestion suppresses the next generation of spans. The ClickHouse exporter's internal instrumentation and the proxy's authorization/export HTTP clients remain uninstrumented, so they cannot create another export cycle.
 
@@ -66,7 +67,9 @@ Use the control-plane namespace and ClickHouse installation name you configured 
 
 ## Where it goes
 
-By default, everything goes to the control plane's observability proxy, which stores it in ClickHouse under the **system tenant**: rows whose `WorkspaceId` is `00000000-0000-0000-0000-000000000001`. No workspace has that ID, so no customer query returns these rows. Each row names its sender in `ResourceAttributes['loco.cluster.id']`: the collecting cluster's ID for node-collected logs, or `control-plane` for directly exported API and proxy traces and metrics. `ServiceName` names the component, such as `loco-api`.
+By default, everything goes to the control plane's observability proxy, which stores it in ClickHouse under the **system tenant**: rows whose `WorkspaceId` is `00000000-0000-0000-0000-000000000001`. No workspace has that ID, so no customer query returns these rows. Each row names its sender in `ResourceAttributes['loco.cluster.id']`: the collecting cluster's ID for node-collected logs, or `control-plane` for directly exported API and proxy traces and metrics. The proxy's own ingest metrics also name, on each data point, the cluster that sent the records they count. On rows whose resource names `control-plane`, the materialized `ClusterId` column of the metric tables holds that data-point value; every other row keeps its resource's cluster. `ServiceName` names the component, such as `loco-api`.
+
+With platform pipelines sending to the cluster's own exporter, a worker stores node, cluster and platform-namespace metrics once, under the system tenant; its application pipelines carry only the workload namespaces' kubelet and cluster metrics.
 
 The proxy accepts system telemetry only from Loco's own senders:
 
@@ -80,6 +83,21 @@ platformTelemetry:
   retentionDays: 14
 ```
 
+## Watch the pipeline
+
+Each collector reads its own metrics every `collectionInterval` and sends them through its own platform pipeline and persistent queue, as `service.name` `node-collector`, `workload-collector` or `cluster-collector` with `k8s.pod.name`. It keeps `otelcol_exporter_queue_size`, `otelcol_exporter_queue_capacity`, `otelcol_exporter_send_failed_*`, `otelcol_receiver_refused_*`, `otelcol_processor_memory_limiter_refused_*` and `otelcol_process_uptime`. Exporters retry until they succeed, so `otelcol_exporter_send_failed_*` counts only records a permanent error dropped. The gateway tracing collector sends its own metrics to the proxy as `gateway-tracing`.
+
+The observability proxy exports these metrics over OTLP, each naming the sending cluster in the data point's `loco.cluster.id`. A request refused before a token's signature named a cluster, such as one without a valid token, is named `unauthenticated`:
+
+| Metric | Attributes |
+| --- | --- |
+| `loco.ingest.records`, `loco.ingest.bytes` | `signal`: records and protobuf bytes written |
+| `loco.ingest.rejected_records` | `reason`: records the cluster may not write to their tenant |
+| `loco.ingest.failed_requests` | `reason`: `unauthenticated`, `cluster_revoked`, `token_expired`, `auth_unavailable`, `too_large`, `invalid`, `storage_unavailable` or `unsupported_content_type`; the HTTP 503 answers are `token_expired`, `auth_unavailable` and `storage_unavailable` |
+| `loco.ingest.insert.duration`, `loco.ingest.insert.errors` | `signal`: seconds to write one request's records to ClickHouse, and the writes that failed |
+
+When a cluster's pipeline is stuck, its own metrics wait in the same queue. `ClusterAdminService.ListTelemetryFreshness` reads, for the control plane and every cluster not removed, the time of the newest system metric stored from it, ignoring times more than five minutes ahead of the API's clock, and marks a cluster stale when that metric is older than three of its collection intervals. The System dashboard shows how long ago that was as Last telemetry on the cluster list and cluster page. System metrics has a Telemetry pipeline section with the same times and charts per cluster of collector queue fill, send failures and refused records, and the proxy's ingested records, refused requests and insert latency. The proxy's metrics carry the control plane's region, so `@region` keeps them only in that region.
+
 ## Read it through the API
 
 A user with the system read or system admin role reads the system tenant through the observability API, the same calls the dashboard uses for a workspace: logs, log buckets, live tail, metrics, traces, trace buckets and a single trace. A request asks for the installation scope by setting `installation: true` (`scope.installation` for traces) instead of `workspace_id`; it sets exactly one of the two. The system tenant's ID is not a workspace ID. Anyone else, including a workspace or organization admin, gets `permission_denied`. Grant the role with `locoadm admin`.
@@ -88,7 +106,8 @@ In the installation scope:
 
 - Queries accept `@component` (the sending component, such as `loco-api` or `loco-controller`), `@cluster` (the worker cluster's ID, or `control-plane`) and `@node` (the Kubernetes node name), next to `@level`, `@region`, `@replica`, text search and the other [query syntax](../reference/log-queries.md). In metrics requests, `attributes` accepts the keys `component`, `cluster` and `node`. The `node` key matches `ResourceAttributes['k8s.node.name']`, together with `cluster` to distinguish equal node names in different clusters.
 - `resource_ids` and `environment_id` belong to workspaces. A request that sets either, or a query that uses `@resource` or `@build`, fails with `invalid_argument`.
-- Metrics cover what the senders export: the API's runtime and stream metrics, the controllers' runtime and controller-runtime metrics, and the collectors' platform metrics.
+- Metrics cover what the senders export: the API's runtime, stream, RPC and database pool metrics, the controllers' runtime and controller-runtime metrics, and the collectors' platform metrics. The collectors name each Loco pod's kubelet and cluster-state metrics, and the Deployments of the API, proxy, dashboard and controllers and the proxy's HorizontalPodAutoscaler, by component, so `@component` also selects their limits, restarts and replicas.
+- A `rate` over a histogram, such as `rpc.server.call.duration`, counts its observations per second. `attribute_in` keeps data points whose attribute holds any of the listed values, such as the server-fault status codes of an RPC.
 
 To read the rows directly, query ClickHouse as an admin:
 

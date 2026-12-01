@@ -17,6 +17,8 @@ service ClusterAdminService {
   rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);
   rpc GetClusterOperations(GetClusterOperationsRequest) returns (GetClusterOperationsResponse);
   rpc ListClusterNodes(ListClusterNodesRequest) returns (ListClusterNodesResponse);
+  // Lists when Loco last stored telemetry from the control plane and every cluster not removed.
+  rpc ListTelemetryFreshness(ListTelemetryFreshnessRequest) returns (ListTelemetryFreshnessResponse);
   rpc GetNodeAllocations(GetNodeAllocationsRequest) returns (GetNodeAllocationsResponse);
   rpc ListWorkspaceAllocations(ListWorkspaceAllocationsRequest) returns (ListWorkspaceAllocationsResponse);
   rpc PauseCluster(PauseClusterRequest) returns (PauseClusterResponse);
@@ -249,6 +251,28 @@ message ListClusterNodesResponse {
   loco.capacity.v1.AllocationSample sample = 1;
   repeated NodeCapacity nodes = 2;
   int32 total_count = 3;
+}
+
+message ListTelemetryFreshnessRequest {
+  // One cluster's ID, or control-plane; empty lists the control plane and every cluster not removed.
+  string cluster_id = 1 [(buf.validate.field).cel = {
+    id: "cluster_id.known_form"
+    message: "cluster_id must be a cluster ID or control-plane"
+    expression: "this == '' || this == 'control-plane' || this.matches('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')"
+  }];
+}
+message ListTelemetryFreshnessResponse {
+  repeated ClusterFreshness clusters = 1;
+}
+// When Loco last stored telemetry from one cluster.
+message ClusterFreshness {
+  // A registered cluster's ID, or control-plane.
+  string cluster_id = 1;
+  // Time of the newest system metric stored from the cluster, ignoring times more than a few minutes
+  // ahead of the API's clock; unset when none is kept.
+  google.protobuf.Timestamp last_received_at = 2;
+  // The newest metric is older than three of the cluster's collection intervals.
+  bool stale = 3;
 }
 
 message AllocationConsumer {

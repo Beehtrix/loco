@@ -45,6 +45,11 @@ true
 {{- $_ := set $config "receivers" (pick $config.receivers "kubeletstats") -}}
 {{- end -}}
 {{- else -}}
+{{- $proxy := printf "%s-obs-proxy-ingest" $root.Release.Name -}}
+{{- $deployments := dict (printf "%s-api" $root.Release.Name) "loco-api" (printf "%s-ui" $root.Release.Name) "loco-ui" $proxy "loco-obs-proxy" -}}
+{{- $components := dict "k8s.deployment.name" $deployments "k8s.hpa.name" (dict $proxy "loco-obs-proxy") -}}
+{{- $_ := set $config.processors "transform/platform_component" (include "loco-control-plane.componentTransform" $components | fromYaml) -}}
+{{- $_ := set (index $config.processors "k8s_attributes/pod_uid") "filter" (dict "namespace" $root.Release.Namespace) -}}
 {{- $_ := set $config.receivers.k8s_cluster "collection_interval" $settings.collectionInterval -}}
 {{- $_ := set $config.receivers.k8s_cluster "node_conditions_to_report" $settings.nodeConditions -}}
 {{- $_ := set $config.receivers.k8s_cluster "allocatable_types_to_report" $settings.allocatableTypes -}}
@@ -70,10 +75,11 @@ true
 {{- $outside := printf "resource.attributes[\"k8s.namespace.name\"] != nil and not IsMatch(resource.attributes[\"k8s.namespace.name\"], %s)" ($pattern | toJson) -}}
 {{- $_ := set $config.processors "filter/platform_namespace" (dict "error_mode" "propagate" "metric_conditions" (list $outside) "log_conditions" (list $outside)) -}}
 {{- $attributes := list -}}
-{{- range $key, $value := dict "loco.region" $settings.region "k8s.cluster.name" "control-plane" "loco.telemetry.scope" "platform" -}}
+{{- range $key, $value := dict "loco.region" $settings.region "k8s.cluster.name" "control-plane" "loco.telemetry.scope" "platform" "loco.collection.interval" $settings.collectionInterval -}}
 {{- $attributes = append $attributes (dict "key" $key "value" $value "action" "upsert") -}}
 {{- end -}}
 {{- $_ := set $config.processors "resource/platform" (dict "attributes" $attributes) -}}
+{{- include "loco-control-plane.collectorSelfTelemetry" (dict "config" $config "collector" $collector "interval" $settings.collectionInterval) -}}
 {{- $processors := dict -}}
 {{- range $pipeline := $config.service.pipelines -}}
 {{- range $pipeline.processors -}}
@@ -82,4 +88,37 @@ true
 {{- end -}}
 {{- $_ := set $config "processors" $processors -}}
 {{- toYaml $config -}}
+{{- end -}}
+
+{{/* The collector's own metrics: a periodic OTLP reader posts them to a loopback receiver whose pipeline exports them as platform telemetry. */}}
+{{- define "loco-control-plane.collectorSelfTelemetry" -}}
+{{- $endpoint := "127.0.0.1:8888" -}}
+{{- $_ := set .config.receivers "otlp/self" (dict "protocols" (dict "http" (dict "endpoint" $endpoint))) -}}
+{{- $resource := list (dict "name" "service.name" "value" (include "opentelemetry-collector.fullname" .collector)) (dict "name" "k8s.pod.name" "value" "${env:OTEL_K8S_POD_NAME}") (dict "name" "k8s.node.name" "value" "${env:OTEL_K8S_NODE_NAME}") -}}
+{{- $intervalMs := include "loco-control-plane.collectionIntervalMs" .interval -}}
+{{- $reader := dict "periodic" (dict "interval" ($intervalMs | int) "exporter" (dict "otlp" (dict "protocol" "http/protobuf" "endpoint" (printf "http://%s/v1/metrics" $endpoint)))) -}}
+{{- $_ := set .config.service "telemetry" (dict "resource" (dict "attributes" $resource) "metrics" (dict "readers" (list $reader))) -}}
+{{- $kept := "^otelcol_(exporter_queue_size|exporter_queue_capacity|exporter_send_failed_.+|receiver_refused_.+|processor_memory_limiter_refused_.+|process_uptime)$" -}}
+{{- $_ := set .config.processors "filter/self" (dict "error_mode" "propagate" "metric_conditions" (list (printf "not IsMatch(metric.name, %s)" ($kept | toJson)))) -}}
+{{- $_ := set .config.service.pipelines "metrics/self" (dict "receivers" (list "otlp/self") "processors" (list "memory_limiter" "filter/self" "resource/platform") "exporters" (list "otlp_http")) -}}
+{{- end -}}
+
+{{/* platformTelemetry.collectionInterval in milliseconds, the unit a collector's metric reader takes. */}}
+{{- define "loco-control-plane.collectionIntervalMs" -}}
+{{- $interval := toString . -}}
+{{- if not (regexMatch "^[0-9]+[sm]$" $interval) -}}
+{{- fail (printf "platformTelemetry.collectionInterval %q must be whole seconds or minutes, such as 60s" $interval) -}}
+{{- end -}}
+{{- mul (trimSuffix "m" (trimSuffix "s" $interval) | int) (ternary 60000 1000 (hasSuffix "m" $interval)) -}}
+{{- end -}}
+
+{{/* Names the component of each Deployment and HorizontalPodAutoscaler, keyed by its name attribute, then its name. */}}
+{{- define "loco-control-plane.componentTransform" -}}
+{{- $statements := list -}}
+{{- range $attribute, $workloads := . -}}
+{{- range $workload, $component := $workloads -}}
+{{- $statements = append $statements (printf "set(attributes[\"service.name\"], %s) where attributes[%s] == %s" ($component | toJson) ($attribute | toJson) ($workload | toJson)) -}}
+{{- end -}}
+{{- end -}}
+{{- dict "error_mode" "propagate" "metric_statements" (list (dict "context" "resource" "statements" $statements)) | toYaml -}}
 {{- end -}}

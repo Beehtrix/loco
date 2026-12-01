@@ -165,7 +165,7 @@ Each collector persists requests before batching them for export (`global.export
 
 ### Kubernetes platform telemetry
 
-`global.platformTelemetry.enabled` adds platform pipelines to the node and cluster collectors: container logs, node metrics, cluster state and Kubernetes events from the release namespace, the collector namespaces and `global.platformTelemetry.namespaces`. Every platform resource carries `loco.installation.id`, `k8s.cluster.name`, `deployment.environment.name`, `loco.region` and `loco.telemetry.scope=platform`. The collectors delete `loco.telemetry.scope` from the telemetry workloads send, so only these pipelines set it.
+`global.platformTelemetry.enabled` adds platform pipelines to the node and cluster collectors: container logs, node metrics, cluster state and Kubernetes events from the release namespace, the collector namespaces and `global.platformTelemetry.namespaces`. Every platform resource carries `loco.installation.id`, `k8s.cluster.name`, `deployment.environment.name`, `loco.region` and `loco.telemetry.scope=platform`. The collectors delete `loco.telemetry.scope` from the telemetry workloads send, so only these pipelines set it. The platform metrics of a pod carry its `app.kubernetes.io/name` label as `service.name`, and the `loco-controller` and `loco-build-controller` Deployments' state carries their component name, so `@component` selects each controller's limits, restarts and replicas.
 
 ```yaml
 global:
@@ -196,6 +196,10 @@ global:
       headers:
         Authorization: Bearer EXAMPLE_TOKEN
 ```
+
+With platform pipelines on `global.exporter`, the node and cluster collectors' application metrics pipelines drop records with no namespace or in a platform namespace, which the platform pipeline stores under the system tenant, so each is stored once.
+
+Each collector reads its own metrics every `global.platformTelemetry.collectionInterval` and posts them to a receiver on `127.0.0.1:8888`, whose `metrics/self` pipeline keeps the queue, failure, refusal and uptime metrics and exports them through the platform exporter as `service.name` `node-collector`, `workload-collector` or `cluster-collector`. `collectionInterval` is a whole number of seconds or minutes, such as `60s`.
 
 `global.platformTelemetry.logs.enabled: false` disables platform stdout forwarding while retaining platform metrics, events and controller SDK telemetry. It does not disable application logs or authenticated OTLP log ingestion.
 
