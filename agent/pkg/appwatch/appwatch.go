@@ -3,6 +3,7 @@ package appwatch
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
@@ -17,7 +18,6 @@ import (
 
 type Watcher struct {
 	reader    client.Reader
-	secrets   client.Reader
 	namespace string
 	feed      *kube.Feed[*agentv1.PlacementStatus]
 	missed    *kube.Feed[*agentv1.CronMissedReport]
@@ -29,11 +29,11 @@ func Start(ctx context.Context, cfg *rest.Config, namespace string) (*Watcher, e
 	if err != nil {
 		return nil, err
 	}
-	secrets, err := client.New(cfg, client.Options{Scheme: scheme})
+	reader, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create Secret client: %w", err)
+		return nil, fmt.Errorf("failed to create Kubernetes client: %w", err)
 	}
-	w := newWatcher(nil, secrets, namespace)
+	w := newWatcher(reader, namespace)
 	c, err := kube.StartCache(
 		ctx,
 		cfg,
@@ -46,8 +46,7 @@ func Start(ctx context.Context, cfg *rest.Config, namespace string) (*Watcher, e
 	if err != nil {
 		return nil, err
 	}
-	// observe and forget never read reader, so it can be set after the cache starts.
-	w.reader, w.cache = c, c
+	w.cache = c
 	return w, nil
 }
 
@@ -56,10 +55,9 @@ func (w *Watcher) Wait(ctx context.Context) error {
 	return w.cache.Wait(ctx)
 }
 
-func newWatcher(reader, secrets client.Reader, namespace string) *Watcher {
+func newWatcher(reader client.Reader, namespace string) *Watcher {
 	return &Watcher{
 		reader:    reader,
-		secrets:   secrets,
 		namespace: namespace,
 		feed:      kube.NewFeed[*agentv1.PlacementStatus](),
 		missed:    kube.NewFeed[*agentv1.CronMissedReport](),
@@ -83,31 +81,62 @@ func (w *Watcher) Attach(sink func(*agentv1.PlacementStatus)) func() {
 	return w.feed.Attach(sink)
 }
 
+const inventoryPageSize = 500
+
+// inventoryListTimeout bounds one inventory's paged Application list and Secret read.
+const inventoryListTimeout = 2 * time.Minute
+
+type inventoryPlacement struct {
+	id                string
+	revision          int64
+	envSecretName     string
+	envSecretRevision int64
+}
+
 // inventory lists the placement revision of every Application. An Application that references a
 // staging Secret not yet labeled with the referenced revision is reported with EnvSecretPending,
 // so the API resends an Apply that stopped between its two writes instead of recording it as
 // applied, and can still advance past a revision the cluster holds ahead of the database.
 func (w *Watcher) inventory(ctx context.Context) (*agentv1.Inventory, error) {
-	var apps locoControllerV1.ApplicationList
-	// Inventory only reads placement and Secret references; never mutate these shared cache objects.
-	if err := w.reader.List(ctx, &apps, client.InNamespace(w.namespace), client.UnsafeDisableDeepCopy); err != nil {
-		return nil, fmt.Errorf("failed to list Applications: %w", err)
+	ctx, cancel := context.WithTimeout(ctx, inventoryListTimeout)
+	defer cancel()
+	var placements []inventoryPlacement
+	continuation := ""
+	for {
+		var apps locoControllerV1.ApplicationList
+		if err := w.reader.List(ctx, &apps, client.InNamespace(w.namespace),
+			client.Limit(inventoryPageSize), client.Continue(continuation)); err != nil {
+			return nil, fmt.Errorf("failed to list Applications: %w", err)
+		}
+		for i := range apps.Items {
+			app := &apps.Items[i]
+			placementID, revision, ok := app.Placement()
+			if !ok {
+				continue
+			}
+			placement := inventoryPlacement{id: placementID, revision: revision}
+			if container := app.Spec.Container(); container != nil {
+				if ref := container.EnvSecretRef; ref != nil {
+					placement.envSecretName = ref.Name
+					placement.envSecretRevision = ref.Revision
+				}
+			}
+			placements = append(placements, placement)
+		}
+		continuation = apps.Continue
+		if continuation == "" {
+			break
+		}
 	}
 	staged, err := w.stagedRevisions(ctx)
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]*agentv1.InventoryEntry, 0, len(apps.Items))
-	for i := range apps.Items {
-		app := &apps.Items[i]
-		placementID, revision, ok := app.Placement()
-		if !ok {
-			continue
-		}
+	entries := make([]*agentv1.InventoryEntry, 0, len(placements))
+	for _, placement := range placements {
 		entries = append(entries, &agentv1.InventoryEntry{
-			PlacementId:      placementID,
-			Revision:         revision,
-			EnvSecretPending: !envSecretStaged(app, staged),
+			PlacementId: placement.id, Revision: placement.revision,
+			EnvSecretPending: !envSecretStaged(placement.envSecretName, placement.envSecretRevision, staged),
 		})
 	}
 	return &agentv1.Inventory{Entries: entries}, nil
@@ -116,7 +145,7 @@ func (w *Watcher) inventory(ctx context.Context) (*agentv1.Inventory, error) {
 func (w *Watcher) stagedRevisions(ctx context.Context) (map[string]int64, error) {
 	var secrets corev1.SecretList
 	hasPlacement := client.HasLabels{locoControllerV1.KeyPlacementID}
-	if err := w.secrets.List(ctx, &secrets, client.InNamespace(w.namespace), hasPlacement); err != nil {
+	if err := w.reader.List(ctx, &secrets, client.InNamespace(w.namespace), hasPlacement); err != nil {
 		return nil, fmt.Errorf("failed to list env Secrets: %w", err)
 	}
 	revisions := make(map[string]int64, len(secrets.Items))
@@ -129,14 +158,12 @@ func (w *Watcher) stagedRevisions(ctx context.Context) (map[string]int64, error)
 	return revisions, nil
 }
 
-func envSecretStaged(app *locoControllerV1.Application, staged map[string]int64) bool {
-	container := app.Spec.Container()
-	if container == nil || container.EnvSecretRef == nil {
+func envSecretStaged(name string, revision int64, staged map[string]int64) bool {
+	if name == "" {
 		return true
 	}
-	ref := container.EnvSecretRef
-	revision, ok := staged[ref.Name]
-	return ok && revision == ref.Revision
+	stagedRevision, ok := staged[name]
+	return ok && stagedRevision == revision
 }
 
 func (w *Watcher) observe(app *locoControllerV1.Application) {
