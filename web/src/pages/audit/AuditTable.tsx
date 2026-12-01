@@ -72,6 +72,9 @@ const EXTRA_COLUMNS = [
 
 const DEFAULT_EXTRA_COLUMNS = ["eventId", "target"];
 
+/** Removable columns placed between the fixed ones: Time, Event ID, Event, Target, Actor. The rest follow Actor. */
+const INLINE_COLUMNS = ["eventId", "target"];
+
 function parseExtraColumns(value: unknown): string[] {
 	if (!Array.isArray(value)) return DEFAULT_EXTRA_COLUMNS;
 	return EXTRA_COLUMNS.filter((c) => value.includes(c.key)).map((c) => c.key);
@@ -83,6 +86,27 @@ function auditColumns(
 	onExtra: (next: string[]) => void,
 	showOrg: boolean,
 ): DataColumn<AuditRow>[] {
+	const shown = (columns: typeof EXTRA_COLUMNS) =>
+		columns
+			.filter((c) => extra.includes(c.key))
+			.map((c): DataColumn<AuditRow> => ({
+				id: c.key,
+				header: () => (
+					<>
+						<span className="truncate">{c.label}</span>
+						<RemoveColumnButton
+							label={c.label}
+							onRemove={() => {
+								onExtra(extra.filter((x) => x !== c.key));
+							}}
+						/>
+					</>
+				),
+				size: c.width,
+				minSize: 90,
+				maxSize: 640,
+				cell: ({ row }) => c.cell(row.original),
+			}));
 	return [
 		{
 			id: "time",
@@ -92,28 +116,7 @@ function auditColumns(
 			maxSize: 640,
 			cell: ({ row }) => <AuditTime row={row.original} nowMs={nowMs} />,
 		},
-		{
-			id: "actor",
-			header: "Actor",
-			size: 220,
-			minSize: 90,
-			maxSize: 640,
-			cell: ({ row: { original: row } }) => (
-				<span className="flex min-w-0 items-center gap-[9px]">
-					<ActorBadge row={row} />
-					<span className="flex min-w-0 flex-col leading-[1.3]">
-						<span className="flex min-w-0 items-center gap-1.5">
-							<CellText text={row.actor.name} />
-							{row.event.actedAsOperator && <OperatorTag />}
-						</span>
-						<CellText
-							text={[row.credential, row.actor.detail].filter((part) => part !== "").join(" · ")}
-							className="text-[11.5px] text-fg3"
-						/>
-					</span>
-				</span>
-			),
-		},
+		...shown(EXTRA_COLUMNS.filter((c) => c.key === INLINE_COLUMNS[0])),
 		{
 			id: "event",
 			header: "Event",
@@ -139,6 +142,29 @@ function auditColumns(
 				</span>
 			),
 		},
+		...shown(EXTRA_COLUMNS.filter((c) => c.key === INLINE_COLUMNS[1])),
+		{
+			id: "actor",
+			header: "Actor",
+			size: 220,
+			minSize: 90,
+			maxSize: 640,
+			cell: ({ row: { original: row } }) => (
+				<span className="flex min-w-0 items-center gap-[9px]">
+					<ActorBadge row={row} />
+					<span className="flex min-w-0 flex-col leading-[1.3]">
+						<span className="flex min-w-0 items-center gap-1.5">
+							<CellText text={row.actor.name} />
+							{row.event.actedAsOperator && <OperatorTag />}
+						</span>
+						<CellText
+							text={[row.credential, row.actor.detail].filter((part) => part !== "").join(" · ")}
+							className="text-[11.5px] text-fg3"
+						/>
+					</span>
+				</span>
+			),
+		},
 		...(showOrg
 			? [
 					{
@@ -156,24 +182,7 @@ function auditColumns(
 					} satisfies DataColumn<AuditRow>,
 				]
 			: []),
-		...EXTRA_COLUMNS.filter((c) => extra.includes(c.key)).map((c): DataColumn<AuditRow> => ({
-			id: c.key,
-			header: () => (
-				<>
-					<span className="truncate">{c.label}</span>
-					<RemoveColumnButton
-						label={c.label}
-						onRemove={() => {
-							onExtra(extra.filter((x) => x !== c.key));
-						}}
-					/>
-				</>
-			),
-			size: c.width,
-			minSize: 90,
-			maxSize: 640,
-			cell: ({ row }) => c.cell(row.original),
-		})),
+		...shown(EXTRA_COLUMNS.filter((c) => !INLINE_COLUMNS.includes(c.key))),
 		{
 			id: "actions",
 			header: () => (
