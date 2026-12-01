@@ -115,7 +115,7 @@ type ApplicationReconciler struct {
 	DrainSeconds int32
 	// HealthyAfter is how long every current replica must go without a restart before the rollout is healthy.
 	HealthyAfter time.Duration
-	// Clock tells cron Applications the time their schedules run against.
+	// Clock is the time cron schedules run against; SetupWithManager defaults it to the real clock.
 	Clock clock.PassiveClock
 }
 
@@ -1072,6 +1072,9 @@ func (r *ApplicationReconciler) ensureHTTPRoute(ctx context.Context, app *locov1
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Clock == nil {
+		r.Clock = clock.RealClock{}
+	}
 	if err := r.setupEnvironmentController(mgr); err != nil {
 		return err
 	}
