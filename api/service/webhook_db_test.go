@@ -474,13 +474,23 @@ func TestWebhookDeliveriesPageAndFilterByStatus(t *testing.T) {
 		}
 	}
 
-	failed := list(t, &webhookv1.ListWebhookDeliveriesRequest{Status: webhooks.StatusFailed}).GetDeliveries()
-	if len(failed) != 1 || failed[0].GetId() != failedID {
-		t.Fatalf("failed deliveries = %+v", failed)
+	type deliveryResult struct {
+		id        string
+		lastError string
 	}
-	pending := list(t, &webhookv1.ListWebhookDeliveriesRequest{Status: webhooks.StatusPending}).GetDeliveries()
-	if len(pending) != 2 {
-		t.Fatalf("pending deliveries = %d, want 2", len(pending))
+	for status, want := range map[string][]deliveryResult{
+		webhooks.StatusFailed:    {{id: failedID}},
+		webhooks.StatusSucceeded: {{id: all.GetDeliveries()[3].GetId()}},
+		webhooks.StatusPending:   {{id: all.GetDeliveries()[0].GetId()}, {id: retryID, lastError: "retry needed"}},
+	} {
+		deliveries := list(t, &webhookv1.ListWebhookDeliveriesRequest{Status: status}).GetDeliveries()
+		var got []deliveryResult
+		for _, delivery := range deliveries {
+			got = append(got, deliveryResult{id: delivery.GetId(), lastError: delivery.GetLastError()})
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s deliveries = %+v, want %+v", status, got, want)
+		}
 	}
 
 	newestFirst := make([]string, 0, len(all.GetDeliveries()))
