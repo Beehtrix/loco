@@ -1,0 +1,186 @@
+import type { Duration } from "@bufbuild/protobuf/wkt";
+import {
+	CronRunOutcome,
+	type CronRun,
+	type CronRunBucket,
+	type CronRunCounts,
+	type CronRunStats,
+} from "@gen/loco/deployment/v1/cron_pb";
+
+import { maybeTsMs } from "@/lib/time";
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+export const RANGES = [
+	{ value: "24h", ms: DAY_MS },
+	{ value: "7d", ms: 7 * DAY_MS },
+	{ value: "30d", ms: 30 * DAY_MS },
+] as const;
+
+export type RangeValue = (typeof RANGES)[number]["value"];
+
+/** How a run shows in the chart and its legend. */
+export type MarkKind = "ok" | "retry" | "fail" | "missed" | "stopped" | "active";
+
+export const MARK_LABEL: Record<MarkKind, string> = {
+	ok: "Succeeded",
+	retry: "Succeeded on retry",
+	fail: "Failed",
+	missed: "Missed",
+	stopped: "Canceled",
+	active: "Running",
+};
+
+export const MARK_CLASS: Record<MarkKind, string> = {
+	ok: "bg-[color-mix(in_oklch,var(--ok)_72%,var(--bg))]",
+	retry: "bg-warn",
+	fail: "bg-err",
+	missed: "bg-[color-mix(in_oklch,var(--fg)_22%,var(--bg))]",
+	stopped: "bg-[color-mix(in_oklch,var(--fg)_22%,var(--bg))]",
+	active: "bg-info",
+};
+
+export function runKind(run: CronRun): MarkKind {
+	switch (run.outcome) {
+		case CronRunOutcome.SUCCEEDED:
+			return run.attemptCount > 1 ? "retry" : "ok";
+		case CronRunOutcome.FAILED:
+		case CronRunOutcome.TIMED_OUT:
+			return "fail";
+		case CronRunOutcome.MISSED:
+			return "missed";
+		case CronRunOutcome.CANCELED:
+			return "stopped";
+		case CronRunOutcome.PENDING:
+		case CronRunOutcome.RUNNING:
+		case CronRunOutcome.UNSPECIFIED:
+			return "active";
+	}
+}
+
+/** When a run began, or for one that has not started, when it was due. */
+export function runAtMs(run: CronRun): number {
+	return maybeTsMs(run.startedAt) ?? maybeTsMs(run.scheduledAt) ?? 0;
+}
+
+/** One bar of the runs chart: the worst run of an equal slice of the window. */
+export interface RunMark {
+	/** The run a click opens. */
+	id: string;
+	/** Where the bar sits: the middle of its slice of the window. */
+	atMs: number;
+	/** When the bar's run began, for tooltips; for a bar of several runs, the worst one's. */
+	runAtMs: number;
+	durationMs: number;
+	kind: MarkKind;
+	/** The runs the bar stands for. */
+	counts: CronRunCounts;
+}
+
+/** How long a protobuf duration lasts. */
+export function durationToMs(d: Duration | undefined): number {
+	return d === undefined ? 0 : Number(d.seconds) * 1000 + d.nanos / 1e6;
+}
+
+/** The runs of each bucket as bars; buckets split the window into bucketCount equal slices. */
+export function bucketMarks(
+	buckets: readonly CronRunBucket[],
+	bucketCount: number,
+	startMs: number,
+	windowMs: number,
+): RunMark[] {
+	return buckets.flatMap((bucket) => {
+		const run = bucket.worstRun;
+		if (run === undefined || bucket.counts === undefined) return [];
+		return [
+			{
+				id: run.id,
+				atMs: startMs + ((bucket.index + 0.5) / bucketCount) * windowMs,
+				runAtMs: runAtMs(run),
+				durationMs: durationToMs(bucket.longestDuration),
+				kind: runKind(run),
+				counts: bucket.counts,
+			},
+		];
+	});
+}
+
+/** The runs in a bucket that did not succeed first time, one line per kind: "2 failed". */
+export function countNotes(counts: CronRunCounts): string[] {
+	const notes: [number, string][] = [
+		[counts.failed + counts.timedOut, "failed"],
+		[counts.retried, "succeeded on retry"],
+		[counts.missed, "missed"],
+		[counts.canceled, "canceled"],
+		[counts.active, "running"],
+	];
+	return notes.filter(([n]) => n > 0).map(([n, label]) => `${n.toString()} ${label}`);
+}
+
+/** The runs a counts message adds up. */
+export function totalRuns(counts: CronRunCounts): number {
+	return counts.succeeded + counts.failed + counts.timedOut + counts.canceled + counts.missed + counts.active;
+}
+
+export interface RunStats {
+	/** Share of finished runs that succeeded, retried or not, from 0 to 100; undefined with none. */
+	successRate: number | undefined;
+	medianMs: number | undefined;
+	longestMs: number | undefined;
+	longestAtMs: number | undefined;
+}
+
+/** The statistics the API computed for the window. */
+export function runStats(stats: CronRunStats | undefined): RunStats {
+	const longest = stats?.longestRun;
+	const started = maybeTsMs(longest?.startedAt);
+	const finished = maybeTsMs(longest?.finishedAt);
+	return {
+		successRate: stats?.successRate === undefined ? undefined : stats.successRate * 100,
+		medianMs: stats?.successRate === undefined ? undefined : durationToMs(stats.medianDuration),
+		longestMs: started === undefined || finished === undefined ? undefined : finished - started,
+		longestAtMs: started,
+	};
+}
+
+const AXIS_STEPS_S = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+
+/** Evenly spaced duration ticks from zero up to the first step at or above the longest bar. */
+export function durationAxis(maxMs: number): { ticks: number[]; maxMs: number } {
+	const raw = Math.max(maxMs, 1000);
+	const step = (AXIS_STEPS_S.find((s) => raw / (s * 1000) <= 4) ?? 7200) * 1000;
+	const top = Math.ceil(raw / step) * step;
+	const ticks: number[] = [];
+	for (let v = 0; v <= top; v += step) ticks.push(v);
+	return { ticks, maxMs: top };
+}
+
+const TICK_STEP_MS: Record<RangeValue, number> = { "24h": 4 * HOUR_MS, "7d": DAY_MS, "30d": 5 * DAY_MS };
+
+/** Where the time axis is labelled: whole steps inside the range, away from both edges. */
+export function timeTicks(nowMs: number, range: RangeValue): { atMs: number; at: number }[] {
+	const rangeMs = RANGES.find((r) => r.value === range)?.ms ?? DAY_MS;
+	const step = TICK_STEP_MS[range];
+	const from = nowMs - rangeMs;
+	const ticks: { atMs: number; at: number }[] = [];
+	for (let t = Math.ceil(from / step) * step; t <= nowMs; t += step) {
+		const at = (t - from) / rangeMs;
+		if (at > 0.04 && at < 0.96) ticks.push({ atMs: t, at });
+	}
+	return ticks;
+}
+
+/** A tick label such as "30s", "5m" or "2h". */
+export function axisLabel(ms: number): string {
+	if (ms === 0) return "0";
+	if (ms < 60_000) return `${(ms / 1000).toString()}s`;
+	if (ms < HOUR_MS) return `${(ms / 60_000).toString()}m`;
+	return `${(ms / HOUR_MS).toString()}h`;
+}
+
+/** The range the chart opens on. */
+export const DEFAULT_RANGE: RangeValue = "24h";
+
+/** How many buckets split each range into bars wide enough to read. */
+export const BUCKETS: Record<RangeValue, number> = { "24h": 96, "7d": 84, "30d": 60 };

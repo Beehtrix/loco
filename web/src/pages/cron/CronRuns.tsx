@@ -12,6 +12,7 @@ import { FilterMenu } from "@/components/design/FilterMenu";
 import { Pager } from "@/components/design/Pager";
 import { Section } from "@/components/design/Page";
 import { ToggleGroup, ToggleGroupItem } from "@/components/design/ToggleGroup";
+import { formatShortId, cn } from "@/lib/utils";
 import { useShownPage } from "@/hooks/useTokenPage";
 import { pageTokensParser, tokenPageLabel, tokenPager } from "@/lib/paging";
 import { agoLabel, formatDateTime, maybeTsMs } from "@/lib/time";
@@ -21,7 +22,7 @@ import { OutcomeBadge } from "./OutcomeBadge";
 import { ALL, OUTCOME_FILTERS, durationLabel, filterOutcomes, runDurationMs, triggerLabel } from "./runs";
 
 const PAGE_SIZE = 25;
-const POLL_MS = 10_000;
+const RUNS_POLL_MS = 10_000;
 
 export const RUN_PARAMS = {
 	run: parseAsString,
@@ -37,6 +38,13 @@ function columns(
 ): DataColumn<CronRun>[] {
 	const cols: DataColumn<CronRun>[] = [
 		{
+			id: "id",
+			header: "Run ID",
+			size: 110,
+			meta: { fit: true, primary: true },
+			cell: ({ row }) => <span className="font-mono text-[12.5px]">{formatShortId(row.original.id)}</span>,
+		},
+		{
 			id: "outcome",
 			header: "Result",
 			size: 120,
@@ -44,12 +52,19 @@ function columns(
 			cell: ({ row }) => <OutcomeBadge outcome={row.original.outcome} />,
 		},
 		{
-			id: "scheduled",
-			header: "Scheduled",
+			id: "trigger",
+			header: "Trigger",
+			size: 160,
+			meta: { grow: true },
+			cell: ({ row }) => <CellText text={triggerLabel(row.original)} className="text-[12.5px] text-fg2" />,
+		},
+		{
+			id: "started",
+			header: "Started",
 			size: 190,
-			meta: { grow: true, primary: true },
+			meta: { fit: true },
 			cell: ({ row }) => {
-				const ms = maybeTsMs(row.original.scheduledAt);
+				const ms = maybeTsMs(row.original.startedAt) ?? maybeTsMs(row.original.scheduledAt);
 				return (
 					<div className="flex min-w-0 flex-col gap-0.5">
 						<CellText
@@ -60,23 +75,6 @@ function columns(
 					</div>
 				);
 			},
-		},
-	];
-	if (showRegion)
-		cols.push({
-			id: "region",
-			header: "Region",
-			size: 110,
-			meta: { fit: true },
-			cell: ({ row }) => <CellText text={row.original.region} className="font-mono text-[12px] text-fg2" />,
-		});
-	cols.push(
-		{
-			id: "trigger",
-			header: "Started by",
-			size: 160,
-			meta: { fit: true },
-			cell: ({ row }) => <CellText text={triggerLabel(row.original)} className="text-[12.5px] text-fg2" />,
 		},
 		{
 			id: "duration",
@@ -89,20 +87,39 @@ function columns(
 			},
 		},
 		{
-			id: "exit",
-			header: "Exit code",
-			size: 92,
-			meta: { fit: true },
-			cell: ({ row }) => <span className="font-mono text-[12px]">{row.original.exitCode ?? "—"}</span>,
-		},
-		{
 			id: "attempts",
 			header: "Attempts",
 			size: 92,
 			meta: { fit: true },
-			cell: ({ row }) => <span className="font-mono text-[12px]">{row.original.attemptCount}</span>,
+			cell: ({ row }) => (
+				<span className="font-mono text-[12px]">
+					{row.original.attemptCount === 0 ? "—" : row.original.attemptCount}
+				</span>
+			),
 		},
-	);
+		{
+			id: "exit",
+			header: "Exit code",
+			size: 92,
+			meta: { fit: true },
+			cell: ({ row }) => {
+				const code = row.original.exitCode;
+				return (
+					<span className={cn("font-mono text-[12px]", code !== undefined && code !== 0 && "text-bad-fg")}>
+						{code ?? "—"}
+					</span>
+				);
+			},
+		},
+	];
+	if (showRegion)
+		cols.splice(2, 0, {
+			id: "region",
+			header: "Region",
+			size: 110,
+			meta: { fit: true },
+			cell: ({ row }) => <CellText text={row.original.region} className="font-mono text-[12px] text-fg2" />,
+		});
 	return cols;
 }
 
@@ -112,8 +129,11 @@ export function CronRuns({
 	environmentId,
 	regions,
 	nowMs,
+	title,
 }: {
 	resourceId: string;
+	/** The section heading, or the control that picks it. */
+	title: React.ReactNode;
 	environmentId: string;
 	regions: readonly string[];
 	nowMs: number;
@@ -126,7 +146,7 @@ export function CronRuns({
 	const listed = useQuery(
 		listCronRuns,
 		{ ...request, pageToken: state.runPage.at(-1) ?? "" },
-		{ placeholderData: keepPreviousData, refetchInterval: POLL_MS },
+		{ placeholderData: keepPreviousData, refetchInterval: RUNS_POLL_MS },
 	);
 	const pager = tokenPager(state.runPage, listed.data?.nextPageToken ?? "", (page) => void setState({ runPage: page }));
 	const runs = listed.data?.runs ?? [];
@@ -177,7 +197,7 @@ export function CronRuns({
 		</>
 	);
 	return (
-		<Section title="Runs" filters={filters}>
+		<Section title={title} filters={filters}>
 			{listed.error === null ? (
 				<>
 					<DataTable
