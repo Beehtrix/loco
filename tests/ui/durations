@@ -2,6 +2,7 @@
 81 shared_controls_ui
 37 new_service_ui
 35 audit_ui
+28 deployments_ui
 27 not_found_ui
 24 system_ui
 20 system_people_ui

@@ -22,6 +22,8 @@ import { envResource } from "@/pages/dashboard/useDashboardData";
 
 import { FakeApi, renderApp } from "../fixture";
 
+import { dashboardApi, desktop, longName, resourcesTable, setup } from "./dashboard-fixture";
+
 const environmentId = "env-production";
 const workspaceId = "wks-1";
 
@@ -109,4 +111,41 @@ test("a cancelled restart sends nothing and reopening it at once restarts once",
 	});
 	expect(sent[0]?.spec).toBeUndefined();
 	expect(sent[0]?.commit).toBeUndefined();
+});
+
+test("the dashboard row menu identifies its resource, confirms restart with a toast and navigates to scaling", async () => {
+	const { api, router } = await setup(
+		"dashboard",
+		desktop,
+		dashboardApi().on(DeploymentService, { createDeployment: () => ({}) }),
+	);
+	const action = resourcesTable().getByRole("button", { name: `Actions for ${longName}`, exact: true });
+	await action.click();
+	const menu = page.getByRole("menu");
+	await expect.element(menu.getByText(longName, { exact: true })).toBeVisible();
+	await expect.element(menu.getByRole("separator")).toHaveLength(2);
+	await expect.element(menu.getByRole("menuitem")).toHaveLength(6);
+	for (const [index, name] of [
+		"View logs",
+		"View events",
+		/Restart\s*1 replica/,
+		"Scale",
+		"Settings",
+		"Delete",
+	].entries()) {
+		await expect.element(menu.getByRole("menuitem").nth(index)).toMatchTextContent(name);
+	}
+	await menu.getByRole("menuitem", { name: /^Restart/ }).click();
+	const confirm = page.getByRole("dialog", {
+		name: `Restart ${longName}`,
+		exact: true,
+	});
+	await expect.element(confirm).toBeVisible();
+	expect(api.requests(DeploymentService, "createDeployment")).toHaveLength(0);
+	await confirm.getByRole("button", { name: "Restart", exact: true }).click();
+	await expect.element(page.getByText(`Redeploying ${longName}`, { exact: true })).toBeVisible();
+	await action.click();
+	await menu.getByRole("menuitem", { name: "Scale", exact: true }).click();
+	expect(new URLSearchParams(router.state.location.search).get("tab")).toBe("scaling");
+	expect(router.state.location.pathname).toMatch(/\/resource\/res-0$/);
 });
