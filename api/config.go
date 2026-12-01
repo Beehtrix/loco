@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/team-loco/loco/api/alerts"
 	"github.com/team-loco/loco/api/auth"
 	"github.com/team-loco/loco/api/db"
 	"github.com/team-loco/loco/api/interceptor"
@@ -47,6 +48,7 @@ var (
 	errRegistryAuthNoHost     = errors.New("LOCO_REGISTRY_USERNAME is set without LOCO_REGISTRY_HOST")
 	errInvalidRegistry        = errors.New("invalid registry configuration")
 	errInvalidInstallWebhooks = errors.New("INSTALL_WEBHOOKS is invalid")
+	errAlertTimeouts          = errors.New("alert rule and apply timeouts must add up to under a minute")
 	errInvalidOrgLinks        = errors.New("ORG_LINKS is invalid")
 	errInvalidAuthIssuers     = errors.New("AUTH_ISSUERS is invalid")
 	errInvalidSignupPolicy    = errors.New("AUTH_SIGNUP_MODE is invalid")
@@ -178,6 +180,16 @@ const (
 	defaultRegistryAccessTokenLifetime    = 5 * time.Minute
 	defaultRegistryPullCredentialLifetime = 24 * time.Hour
 	defaultRegistryCredentialSweep        = 10 * time.Minute
+
+	defaultAlertPendingFor                 = 5 * time.Minute
+	defaultAlertRuleTimeout                = 20 * time.Second
+	defaultAlertApplyTimeout               = 20 * time.Second
+	defaultAlertLookback                   = 5 * time.Minute
+	defaultAlertCollectorQueuePercent      = 80
+	defaultAlertPodLimitPercent            = 90
+	defaultAlertAgentReconnects            = 3
+	defaultAlertClickHouseDiskPercent      = 85
+	defaultAlertPostgresConnectionsPercent = 80
 )
 
 var defaultWebhookRetryDelays = []time.Duration{
@@ -281,6 +293,7 @@ type APIConfig struct {
 	SystemRoles           auth.SystemRoles
 	TracingEnabled        bool
 	MetricsEnabled        bool
+	Alerts                alerts.Config
 }
 
 func newAPIConfig() *APIConfig {
@@ -414,7 +427,29 @@ func newAPIConfig() *APIConfig {
 		SystemRoles:           systemRoles,
 		TracingEnabled:        tracingEnabled,
 		MetricsEnabled:        newMetricsEnabled(),
+		Alerts:                newAlertsConfig(),
 	}
+}
+
+// newAlertsConfig reads the alert settings; a rule and the transaction after it must fit in one evaluation interval.
+func newAlertsConfig() alerts.Config {
+	cfg := alerts.Config{
+		PendingFor:            envconfig.PositiveDuration("LOCO_ALERT_PENDING_FOR", defaultAlertPendingFor),
+		RuleTimeout:           envconfig.PositiveDuration("LOCO_ALERT_RULE_TIMEOUT", defaultAlertRuleTimeout),
+		ApplyTimeout:          envconfig.PositiveDuration("LOCO_ALERT_APPLY_TIMEOUT", defaultAlertApplyTimeout),
+		Lookback:              envconfig.PositiveDuration("LOCO_ALERT_LOOKBACK", defaultAlertLookback),
+		CollectorQueuePercent: percentEnv("LOCO_ALERT_COLLECTOR_QUEUE_PERCENT", defaultAlertCollectorQueuePercent),
+		PodLimitPercent:       percentEnv("LOCO_ALERT_POD_LIMIT_PERCENT", defaultAlertPodLimitPercent),
+		AgentReconnects:       positiveInt32Env("LOCO_ALERT_AGENT_RECONNECTS", defaultAlertAgentReconnects),
+		ClickHouseDiskPercent: percentEnv("LOCO_ALERT_CLICKHOUSE_DISK_PERCENT", defaultAlertClickHouseDiskPercent),
+		PostgresConnectionsPercent: percentEnv(
+			"LOCO_ALERT_POSTGRES_CONNECTIONS_PERCENT", defaultAlertPostgresConnectionsPercent,
+		),
+	}
+	if cfg.RuleTimeout+cfg.ApplyTimeout >= alertsInterval {
+		panic(fmt.Errorf("%w: rule %s plus apply %s", errAlertTimeouts, cfg.RuleTimeout, cfg.ApplyTimeout))
+	}
+	return cfg
 }
 
 // newCountLimits reads each count limit's environment variable over its built-in default.

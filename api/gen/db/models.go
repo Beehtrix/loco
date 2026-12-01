@@ -979,6 +979,17 @@ func (ns NullWebhookKind) Value() (driver.Value, error) {
 	return string(ns.WebhookKind), nil
 }
 
+type Alert struct {
+	Fingerprint string            `json:"fingerprint"`
+	ID          uuid.UUID         `json:"id"`
+	Labels      map[string]string `json:"labels"`
+	Value       float64           `json:"value"`
+	Summary     string            `json:"summary"`
+	ActiveAt    time.Time         `json:"activeAt"`
+	FiredAt     *time.Time        `json:"firedAt"`
+	AbsentSince *time.Time        `json:"absentSince"`
+}
+
 type ApiToken struct {
 	ID              uuid.UUID     `json:"id"`
 	TokenHash       string        `json:"tokenHash"`
