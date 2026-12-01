@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	appsv1 "k8s.io/api/apps/v1"
@@ -133,6 +134,7 @@ type ApplicationReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;create;list;watch;patch;update;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;create;list;watch;patch;update;delete
+// +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=backendtrafficpolicies,verbs=get;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;create;list;watch;patch;update;delete
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=servicecidrs,verbs=get;list;watch
@@ -470,6 +472,7 @@ func (r *ApplicationReconciler) deleteAppObjects(ctx context.Context, app *locov
 
 	objects := []client.Object{
 		&v1Gateway.HTTPRoute{Name: routeName, Namespace: namespace},
+		&egv1a1.BackendTrafficPolicy{Name: routeName, Namespace: namespace},
 		&networkingv1.NetworkPolicy{Name: gatewayPolicyName, Namespace: namespace},
 		&corev1.Service{Name: name, Namespace: namespace},
 		&autoscalingv2.HorizontalPodAutoscaler{Name: name, Namespace: namespace},
@@ -1030,9 +1033,12 @@ func (r *ApplicationReconciler) ensureHTTPRoute(ctx context.Context, app *locov1
 
 	if routing == nil {
 		route := &v1Gateway.HTTPRoute{Name: routeName, Namespace: namespace}
-		err := r.Delete(ctx, route)
-		if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		if err := r.deleteOwnedObject(ctx, app, route); err != nil {
 			return fmt.Errorf("delete HTTPRoute %s/%s: %w", namespace, routeName, err)
+		}
+		policy := &egv1a1.BackendTrafficPolicy{Name: routeName, Namespace: namespace}
+		if err := r.deleteOwnedObject(ctx, app, policy); err != nil {
+			return fmt.Errorf("delete BackendTrafficPolicy %s/%s: %w", namespace, routeName, err)
 		}
 		return nil
 	}
@@ -1071,7 +1077,7 @@ func (r *ApplicationReconciler) ensureHTTPRoute(ctx context.Context, app *locov1
 	if err := r.Apply(ctx, route, opts...); err != nil {
 		return fmt.Errorf("apply HTTPRoute %s/%s: %w", namespace, routeName, err)
 	}
-	return nil
+	return r.ensureTraceSampling(ctx, app)
 }
 
 // SetupWithManager sets up the controller with the Manager.

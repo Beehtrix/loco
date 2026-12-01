@@ -168,6 +168,8 @@ func TestObservability(t *testing.T) {
 
 	t.Run("a user SDK variable replaces only its injected default", o.userSDKConfiguration)
 
+	t.Run("the resource's trace sampling applies at the gateway and in the SDK", o.traceSampling)
+
 	t.Run("disabling injection keeps collection", o.injectionDisabled)
 
 	t.Run("dependency spans keep namespace ownership", o.dependencySpans)
@@ -1331,6 +1333,43 @@ func (o *observed) userSDKConfiguration(t *testing.T) {
 			path,
 		),
 		func(count int) bool { return count > 0 },
+	)
+}
+
+func (o *observed) traceSampling(t *testing.T) {
+	w, dir, file, host, resourceID := o.w, o.dir, o.file, o.host, o.resourceID
+	service := file.Services[otelApp]
+	service.Observability = &locofile.Observability{InjectOtel: new(true), TraceSampling: new(int32(100))}
+	service.Env = nil
+	file.Services[otelApp] = service
+	platform.WriteLocoFile(t, dir, file)
+	w.MustLoco(t, dir, "infra", "apply", "--yes", "--wait")
+	env := containerEnv(t, w, resourceID)
+	if env["OTEL_TRACES_SAMPLER"] != "parentbased_traceidratio" || env["OTEL_TRACES_SAMPLER_ARG"] != "1" {
+		t.Fatalf("sampler environment %q %q", env["OTEL_TRACES_SAMPLER"], env["OTEL_TRACES_SAMPLER_ARG"])
+	}
+	// The chart's gateway-wide rate is 10 percent, so five traced requests in five show the route's policy applies.
+	const requests = 5
+	spanNames := make([]string, 0, requests)
+	for range requests {
+		path := "/sampled-" + platform.RandomHex(6)
+		if status, err := gatewayStatus(t.Context(), host, path, ""); err != nil || status != http.StatusOK {
+			t.Fatalf("request %s without a trace: HTTP %d (%v)", path, status, err)
+		}
+		spanNames = append(spanNames, "'GET "+path+"'")
+	}
+	waitCount(
+		t,
+		"a gateway span and an application span for every request",
+		fmt.Sprintf(
+			"SELECT count(DISTINCT TraceId) FROM otel_traces WHERE ResourceId = '%[1]s' AND ScopeName != '%[2]s' "+
+				"AND TraceId IN (SELECT TraceId FROM otel_traces WHERE ResourceId = '%[1]s' "+
+				"AND ScopeName = '%[2]s' AND SpanName IN (%[3]s))",
+			resourceID,
+			fixtureScope,
+			strings.Join(spanNames, ", "),
+		),
+		func(count int) bool { return count == requests },
 	)
 }
 
