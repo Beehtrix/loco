@@ -714,11 +714,15 @@ func (r *ApplicationReconciler) ensureService(ctx context.Context, app *locov1al
 	return nil
 }
 
-// containerResources takes a spec Validate accepted, so both quantities parse.
-func containerResources(resources *locov1alpha1.ContainerResources) *corev1ac.ResourceRequirementsApplyConfiguration {
+// containerResources takes a spec Validate accepted, so every quantity parses.
+func containerResources(
+	resources *locov1alpha1.ContainerResources,
+	disk string,
+) *corev1ac.ResourceRequirementsApplyConfiguration {
 	quantities := corev1.ResourceList{
-		corev1.ResourceCPU:    resource.MustParse(resources.CPU),
-		corev1.ResourceMemory: resource.MustParse(resources.Memory),
+		corev1.ResourceCPU:              resource.MustParse(resources.CPU),
+		corev1.ResourceMemory:           resource.MustParse(resources.Memory),
+		corev1.ResourceEphemeralStorage: resource.MustParse(disk),
 	}
 	return corev1ac.ResourceRequirements().WithRequests(quantities).WithLimits(quantities)
 }
@@ -852,7 +856,7 @@ func podTemplate(
 	restartPolicy corev1.RestartPolicy,
 ) *corev1ac.PodTemplateSpecApplyConfiguration {
 	name := locov1alpha1.WorkloadName(app.Spec.ResourceID)
-	resources := containerResources(size)
+	resources := containerResources(size, app.Spec.Disk)
 	workload := app.Spec.Container()
 
 	systemVars := systemEnvVars(app, namespace, telemetry, envSecret.Names)

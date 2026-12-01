@@ -32,11 +32,13 @@ const (
 const minCronIntervalSeconds = 60
 
 // Defaults carries installation service policy and the values the API fills when a request omits them.
-// There is no default port: a service without one is a worker.
+// There is no default port: a service without one is a worker. Disk, the local disk every container
+// requests and is evicted past, is the one value no request can set.
 type Defaults struct {
 	TargetPlatform           workloadplatform.Platform
 	CPU                      string
 	Memory                   string
+	Disk                     string
 	MinReplicas              int32
 	MaxReplicas              int32
 	CPUTarget                int32
@@ -195,6 +197,9 @@ func (d Defaults) Validate() error {
 		return err
 	}
 	if _, err := ParseMemory(d.Memory); err != nil {
+		return err
+	}
+	if err := locoControllerV1.ValidateDisk(d.Disk); err != nil {
 		return err
 	}
 	resources := locoControllerV1.ResourcesSpec{

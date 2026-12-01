@@ -27,6 +27,7 @@ const (
 	testImage     = "registry.example.com/app:v1"
 	testHostName  = "app.example.com"
 	testRegion    = "us-ca-1"
+	testDisk      = "128Mi"
 )
 
 func testResources() *locov1alpha1.ResourcesSpec {
@@ -49,6 +50,7 @@ func testApplication() *locov1alpha1.Application {
 	return &locov1alpha1.Application{
 		Name: "app", Namespace: "loco",
 		Spec: locov1alpha1.ApplicationSpec{
+			Disk:          testDisk,
 			Region:        testRegion,
 			Type:          testAppType,
 			ResourceID:    "1",
@@ -185,7 +187,12 @@ func TestDesiredDeploymentUsesSpecResources(t *testing.T) {
 	container := dep.Spec.Template.Spec.Containers[0]
 	requests := *container.Resources.Requests
 	limits := *container.Resources.Limits
-	for name, want := range map[corev1.ResourceName]string{corev1.ResourceCPU: "250m", corev1.ResourceMemory: "256Mi"} {
+	quantities := map[corev1.ResourceName]string{
+		corev1.ResourceCPU:              "250m",
+		corev1.ResourceMemory:           "256Mi",
+		corev1.ResourceEphemeralStorage: testDisk,
+	}
+	for name, want := range quantities {
 		request := requests[name]
 		limit := limits[name]
 		if request.String() != want || limit.String() != want {
