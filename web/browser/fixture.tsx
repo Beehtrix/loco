@@ -1,3 +1,4 @@
+import { shareRecentAnswers } from "@/lib/query-policy";
 import type { DescService, MessageShape } from "@bufbuild/protobuf";
 import {
 	Code,
@@ -61,6 +62,11 @@ export class FakeApi {
 	/** The requests a method received, in order. */
 	requests<S extends DescService, K extends keyof Requests<S> & string>(service: S, method: K): Requests<S>[K] {
 		return this.#calls(service.typeName, method) as Requests<S>[K];
+	}
+
+	/** Every observed service/method, including calls without an implementation. */
+	allRequests(): ReadonlyMap<string, readonly unknown[]> {
+		return this.#recorded;
 	}
 
 	hold<T>(): Held<T> {
@@ -134,6 +140,7 @@ export async function renderApp(
 	{ api = new FakeApi(), route = "/", path = "*" }: { api?: FakeApi; route?: string; path?: string } = {},
 ) {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	shareRecentAnswers(queryClient);
 	onTestFinished(async () => {
 		await cleanup();
 		api.releaseAll();
