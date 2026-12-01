@@ -30,6 +30,7 @@ import { logLevel } from "@/pages/observability/query";
 import { MemberAvatar } from "@/pages/team/MemberAvatar";
 
 import {
+	buildImageDigest,
 	buildImageLabel,
 	buildLogSource,
 	buildMessage,
@@ -139,7 +140,7 @@ export function BuildDetail({
 		["Dockerfile", build.dockerfilePath],
 		["Context", build.context === "" ? "." : build.context],
 		["Source", build.sourceType],
-		["Image digest", build.imageDigest ?? "—"],
+		["Image digest", buildImageDigest(build)],
 	];
 	return (
 		<>

@@ -5,6 +5,7 @@ import { BuildSchema, BuildStatus } from "@gen/loco/build/v1/build_pb";
 import { msToTimestamp } from "@/lib/time";
 
 import {
+	buildImageDigest,
 	buildImageLabel,
 	buildLogSource,
 	buildMessage,
@@ -52,8 +53,32 @@ describe("builds", () => {
 			text: "sha256:7c41e9b2d6f0",
 			muted: false,
 		});
+		const deleted = build(BuildStatus.SUCCEEDED, { imageDigest: DIGEST, imageDeletedAt: msToTimestamp(CREATED_MS) });
+		expect(buildImageLabel(deleted)).toEqual({ text: "deleted", muted: true });
 		expect(buildImageLabel(build(BuildStatus.RUNNING))).toEqual({ text: "pending", muted: true });
 		expect(buildImageLabel(build(BuildStatus.FAILED))).toEqual({ text: "no image", muted: true });
+	});
+
+	test("distinguishes deleting images from confirmed deletion", () => {
+		const deleting = build(BuildStatus.SUCCEEDED, {
+			imageDigest: DIGEST,
+			imageDeletionStartedAt: msToTimestamp(CREATED_MS),
+		});
+		expect(buildImageLabel(deleting)).toEqual({ text: "deleting", muted: true });
+		expect(buildImageDigest(deleting)).toBe(`${DIGEST} (deleting)`);
+		const deleted = build(BuildStatus.SUCCEEDED, {
+			imageDigest: DIGEST,
+			imageDeletionStartedAt: msToTimestamp(CREATED_MS),
+			imageDeletedAt: msToTimestamp(CREATED_MS + MINUTE_MS),
+		});
+		expect(buildImageLabel(deleted)).toEqual({ text: "deleted", muted: true });
+		expect(buildImageDigest(deleted)).toBe(`${DIGEST} (deleted)`);
+		expect(buildImageDigest(build(BuildStatus.SUCCEEDED, { imageDigest: DIGEST }))).toBe(DIGEST);
+		expect(buildImageDigest(build(BuildStatus.FAILED))).toBe("—");
+		expect(buildImageDigest(build(BuildStatus.SUCCEEDED, { imageDeletedAt: msToTimestamp(CREATED_MS) }))).toBe("—");
+		expect(buildImageDigest(build(BuildStatus.SUCCEEDED, { imageDeletionStartedAt: msToTimestamp(CREATED_MS) }))).toBe(
+			"—",
+		);
 	});
 
 	test("shows the message only for failed and canceled builds", () => {
