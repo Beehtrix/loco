@@ -65,8 +65,16 @@ func (p *Platform) up(ctx context.Context) error {
 		p.composeProject,
 	)
 	images := newImages(p)
-	group, groupCtx := errgroup.WithContext(ctx)
+	buildCtx, cancelBuild := context.WithCancel(ctx)
+	defer cancelBuild()
+	group, groupCtx := errgroup.WithContext(buildCtx)
 	group.Go(func() error { return images.build(groupCtx) })
+	// Bind kind's API port before Compose allocates random host ports.
+	if err := p.setupKind(ctx); err != nil {
+		cancelBuild()
+		_ = group.Wait() //nolint:errcheck // return the kind setup error
+		return err
+	}
 	group.Go(func() error { return p.setupClusterSide(groupCtx) })
 	group.Go(func() error { return p.setupDataServices(groupCtx) })
 	if err := group.Wait(); err != nil {
@@ -150,12 +158,8 @@ func (p *Platform) checkPorts(ctx context.Context) error {
 	return nil
 }
 
-// setupClusterSide creates or reuses the kind cluster and starts what runs on the kind network:
-// ClickHouse, the registry, the source bucket and the public fixture images.
+// setupClusterSide starts ClickHouse, the registry, the source bucket and public images on the kind network.
 func (p *Platform) setupClusterSide(ctx context.Context) error {
-	if err := p.setupKind(ctx); err != nil {
-		return err
-	}
 	var nodes corev1.NodeList
 	if err := p.Get(ctx, &nodes, "nodes"); err != nil {
 		return err
