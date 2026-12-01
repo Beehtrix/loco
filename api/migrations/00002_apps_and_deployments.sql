@@ -202,6 +202,8 @@ CREATE TABLE resource_environments (
     restart_policy TEXT,
     max_restarts INT,
     deploy_timeout_seconds INT,
+    -- the audit record of the action that paused a cron job; NULL while it is not paused
+    cron_paused_audit_id UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW (),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW (),
     PRIMARY KEY (resource_id, environment_id),
@@ -471,6 +473,11 @@ WHERE
     outcome IN ('pending', 'running');
 
 CREATE INDEX idx_cron_runs_finished ON cron_runs (resource_id, environment_id, cluster_id, finished_at DESC, id DESC)
+WHERE
+    outcome IN ('succeeded', 'failed', 'timed_out');
+
+-- the newest finished run of a cron job in an environment over every region
+CREATE INDEX idx_cron_runs_environment_finished ON cron_runs (resource_id, environment_id, finished_at DESC NULLS LAST, id DESC)
 WHERE
     outcome IN ('succeeded', 'failed', 'timed_out');
 

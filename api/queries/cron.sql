@@ -239,3 +239,103 @@ SELECT c.id, c.job_uid::text AS job_uid FROM cron_runs c
 JOIN resources r ON r.id = c.resource_id
 WHERE c.id = ANY(sqlc.arg(run_ids)::uuid[]) AND r.workspace_id = sqlc.arg(workspace_id)
   AND c.job_uid IS NOT NULL;
+
+-- name: ListCronActivityJobs :many
+-- The cron jobs among resource_ids configured in the environment that the caller can read, with the
+-- record of their pause, the schedules of the versions placed in the region (every region when
+-- region is empty), and the newest succeeded, failed or timed-out run in any region, the nil UUID
+-- without one.
+SELECT re.resource_id, re.spec, pause.occurred_at AS paused_at, pauser.principal AS paused_by,
+       (SELECT COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
+                    'schedule', d.spec ->> 'schedule', 'timeZone', COALESCE(d.spec ->> 'timeZone', ''))), '[]')
+        FROM placements p JOIN deployments d ON d.id = p.deployment_id
+        WHERE p.resource_id = re.resource_id AND p.environment_id = re.environment_id AND NOT p.desired_deleted
+          AND (sqlc.arg(region)::text = '' OR p.region = sqlc.arg(region)::text))::jsonb AS placed_schedules,
+       COALESCE((SELECT c.id FROM cron_runs c
+                 WHERE c.resource_id = re.resource_id AND c.environment_id = re.environment_id
+                   AND c.outcome IN ('succeeded', 'failed', 'timed_out')
+                 ORDER BY c.finished_at DESC NULLS LAST, c.id DESC
+                 LIMIT 1), '00000000-0000-0000-0000-000000000000')::uuid AS last_finished_id
+FROM resource_environments re
+JOIN resources r ON r.id = re.resource_id
+JOIN workspaces w ON w.id = r.workspace_id
+LEFT JOIN audit_log pause ON pause.id = re.cron_paused_audit_id
+LEFT JOIN audit_principals pauser ON pauser.id = re.cron_paused_audit_id
+WHERE re.environment_id = sqlc.arg(environment_id) AND re.resource_id = ANY(sqlc.arg(filter_resource_ids)::uuid[])
+  AND r.type = 'cron'
+  AND (sqlc.arg(system_read)::bool
+       OR w.org_id = ANY(sqlc.arg(organization_ids)::uuid[])
+       OR w.id = ANY(sqlc.arg(workspace_ids)::uuid[])
+       OR r.id = ANY(sqlc.arg(resource_ids)::uuid[]))
+ORDER BY re.resource_id;
+
+-- name: QueryCronRunBuckets :many
+-- Summarizes the runs scheduled in [since, until) per cron job and bucket_count equal buckets. The
+-- worst run orders failed or timed out first, then succeeded after a retry, pending or running,
+-- missed, canceled and succeeded, the newest on a tie.
+WITH runs AS (
+    SELECT c.id, c.resource_id, c.outcome, c.scheduled_at,
+           div(EXTRACT(EPOCH FROM c.scheduled_at - sqlc.arg(since)::timestamptz) * sqlc.arg(bucket_count)::int,
+               EXTRACT(EPOCH FROM sqlc.arg(until)::timestamptz - sqlc.arg(since)::timestamptz))::int AS bucket,
+           EXTRACT(EPOCH FROM COALESCE(c.finished_at, clock_timestamp()) - c.started_at)::float8 AS seconds,
+           c.outcome = 'succeeded' AND count(a.pod_uid) > 1 AS retried
+    FROM cron_runs c
+    LEFT JOIN cron_run_attempts a ON a.run_id = c.id
+    WHERE c.resource_id = ANY(sqlc.arg(resource_ids)::uuid[]) AND c.environment_id = sqlc.arg(environment_id)
+      AND (sqlc.arg(region)::text = '' OR c.region = sqlc.arg(region)::text)
+      AND c.scheduled_at >= sqlc.arg(since) AND c.scheduled_at < sqlc.arg(until)
+    GROUP BY c.id
+)
+SELECT resource_id, bucket,
+       (count(*) FILTER (WHERE outcome = 'succeeded'))::int AS succeeded,
+       (count(*) FILTER (WHERE retried))::int AS retried,
+       (count(*) FILTER (WHERE outcome = 'failed'))::int AS failed,
+       (count(*) FILTER (WHERE outcome = 'timed_out'))::int AS timed_out,
+       (count(*) FILTER (WHERE outcome = 'canceled'))::int AS canceled,
+       (count(*) FILTER (WHERE outcome = 'missed'))::int AS missed,
+       (count(*) FILTER (WHERE outcome IN ('pending', 'running')))::int AS active,
+       COALESCE(max(seconds), 0)::float8 AS longest_seconds,
+       (array_agg(id ORDER BY CASE
+            WHEN outcome IN ('failed', 'timed_out') THEN 5
+            WHEN retried THEN 4
+            WHEN outcome IN ('pending', 'running') THEN 3
+            WHEN outcome = 'missed' THEN 2
+            WHEN outcome = 'canceled' THEN 1
+            ELSE 0 END DESC, scheduled_at DESC, id DESC))[1]::uuid AS worst_id
+FROM runs
+GROUP BY resource_id, bucket
+ORDER BY resource_id, bucket;
+
+-- name: QueryCronRunStats :many
+-- Summarizes the runs scheduled in [since, until) per cron job; longest_finished_id is the nil UUID
+-- without a succeeded, failed or timed-out run.
+WITH runs AS (
+    SELECT c.id, c.resource_id, c.outcome, c.scheduled_at,
+           EXTRACT(EPOCH FROM c.finished_at - c.started_at)::float8 AS seconds,
+           c.outcome = 'succeeded' AND count(a.pod_uid) > 1 AS retried
+    FROM cron_runs c
+    LEFT JOIN cron_run_attempts a ON a.run_id = c.id
+    WHERE c.resource_id = ANY(sqlc.arg(resource_ids)::uuid[]) AND c.environment_id = sqlc.arg(environment_id)
+      AND (sqlc.arg(region)::text = '' OR c.region = sqlc.arg(region)::text)
+      AND c.scheduled_at >= sqlc.arg(since) AND c.scheduled_at < sqlc.arg(until)
+    GROUP BY c.id
+)
+SELECT resource_id,
+       (count(*) FILTER (WHERE outcome = 'succeeded'))::int AS succeeded,
+       (count(*) FILTER (WHERE retried))::int AS retried,
+       (count(*) FILTER (WHERE outcome = 'failed'))::int AS failed,
+       (count(*) FILTER (WHERE outcome = 'timed_out'))::int AS timed_out,
+       (count(*) FILTER (WHERE outcome = 'canceled'))::int AS canceled,
+       (count(*) FILTER (WHERE outcome = 'missed'))::int AS missed,
+       (count(*) FILTER (WHERE outcome IN ('pending', 'running')))::int AS active,
+       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+           FILTER (WHERE outcome IN ('succeeded', 'failed', 'timed_out')), 0)::float8 AS median_seconds,
+       COALESCE((array_agg(id ORDER BY seconds DESC, scheduled_at DESC, id DESC)
+           FILTER (WHERE outcome IN ('succeeded', 'failed', 'timed_out') AND seconds IS NOT NULL))[1],
+           '00000000-0000-0000-0000-000000000000')::uuid AS longest_finished_id
+FROM runs
+GROUP BY resource_id
+ORDER BY resource_id;
+
+-- name: ListCronRunsByID :many
+SELECT * FROM cron_runs WHERE id = ANY(sqlc.arg(ids)::uuid[]);
