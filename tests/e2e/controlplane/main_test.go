@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
+	"github.com/team-loco/loco/internal/downloadretry"
 	"github.com/team-loco/loco/tests/e2e/platform"
 )
 
@@ -34,6 +35,10 @@ func setup(ctx context.Context) error {
 	if _, err := c.Mise(ctx, []string{"KIND_CLUSTER=" + c.KindCluster()}, "crds:apply"); err != nil {
 		return err
 	}
+	directory := filepath.Join(c.Dir(), "charts")
+	if err := os.MkdirAll(directory, 0o750); err != nil {
+		return err
+	}
 	for _, upstream := range []struct{ release, namespace, set string }{
 		{"cert-manager", "cert-manager", "crds.enabled=true"},
 		{"cloudnative-pg", "cnpg-system", "crds.create=true"},
@@ -46,8 +51,15 @@ func setup(ctx context.Context) error {
 		if err := platform.ReadYAML(c.Path("charts", upstream.release+".yaml"), &chart); err != nil {
 			return err
 		}
-		if _, err := c.Helm(ctx, "upgrade", "--install", upstream.release, chart.Chart,
-			"--repo", chart.Repository, "--version", chart.Version,
+		if err := downloadretry.Do(ctx, chart.Chart, func() error {
+			_, err := c.Helm(ctx, "pull", chart.Chart, "--repo", chart.Repository,
+				"--version", chart.Version, "--destination", directory)
+			return err
+		}); err != nil {
+			return err
+		}
+		archive := filepath.Join(directory, chart.Chart+"-"+chart.Version+".tgz")
+		if _, err := c.Helm(ctx, "upgrade", "--install", upstream.release, archive,
 			"--namespace", upstream.namespace, "--create-namespace", "--set", upstream.set,
 			"--wait=legacy", "--timeout", installTimeout.String()); err != nil {
 			return err

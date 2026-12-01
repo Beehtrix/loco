@@ -9,7 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/team-loco/loco/internal/downloadretry"
 )
 
 const (
@@ -322,23 +323,14 @@ func (t *tool) pullUpstream(directory, name, settingsPath, version string) (arti
 	if !ok {
 		return artifact{}, fmt.Errorf("%s repository must be a string", settingsPath)
 	}
-	for attempt := range 3 {
-		_, err = t.run(
+	err = downloadretry.Do(t.ctx, chart, func() error {
+		_, pullErr := t.run(
 			"helm", "pull", chart, "--repo", repository, "--version", version, "--destination", directory,
 		)
-		if err == nil {
-			break
-		}
-		if attempt == 2 {
-			return artifact{}, err
-		}
-		delay := time.Duration(attempt+1) * 5 * time.Second
-		fmt.Fprintf(os.Stderr, "helm pull %s failed; retrying in %s\n", chart, delay)
-		select {
-		case <-t.ctx.Done():
-			return artifact{}, t.ctx.Err()
-		case <-time.After(delay):
-		}
+		return pullErr
+	})
+	if err != nil {
+		return artifact{}, err
 	}
 	data, err := os.ReadFile(filepath.Join(directory, chart+"-"+version+".tgz"))
 	if err != nil {
