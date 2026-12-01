@@ -211,9 +211,9 @@ func TestInstallationGaugesKeepTopGroupsAndFoldTheRest(t *testing.T) {
 		map[string]float64{clusterD: 10, restGroup: 6})
 	assertPodValues(t, f.groupValues(t, metric, maxAggregation, cluster, 4, start, end),
 		map[string]float64{clusterA: 1, clusterB: 3, clusterC: 6, clusterD: 10})
-	// min keeps the lowest minimums: a=1, d=2.
+	// min keeps the lowest averages, a=1 and b=3, and draws each bucket's minimum.
 	assertPodValues(t, f.groupValues(t, metric, "min", cluster, 2, start, end),
-		map[string]float64{clusterA: 1, clusterD: 2, restGroup: 3})
+		map[string]float64{clusterA: 1, clusterB: 3, restGroup: 2})
 	// Gauge percentiles fold the rest over its raw values: the median of 1, 3, 3, 2 and 10.
 	assertPodValues(t, f.groupValues(t, metric, "p50", cluster, 1, start, end),
 		map[string]float64{clusterC: 6, restGroup: 3})
@@ -284,5 +284,46 @@ func TestOnlyControlPlaneRowsSplitByTheClusterTheirDataPointsName(t *testing.T) 
 	}
 	if len(series) != 1 || len(series[0].GetPoints()) != 1 || series[0].GetPoints()[0].GetValue() != 4 {
 		t.Fatalf("@cluster:%s series = %v, want only the control plane's point that names it", clusterA, series)
+	}
+}
+
+// TestInstallationMinimumKeepsTheLongestDisconnectedCluster ranks the agents' stream-connected gauge
+// by its average, so a cluster disconnected for most of the range keeps its line among more clusters
+// than fit that each dropped to 0 once.
+func TestInstallationMinimumKeepsTheLongestDisconnectedCluster(t *testing.T) {
+	f := newQueryFixture(t)
+	start, end := f.singleBucket()
+	const (
+		metric       = "loco.agent.sync.connected"
+		blipped      = 10
+		samples      = 10
+		top          = 7
+		disconnected = "cluster-disconnected"
+	)
+	inserted := make([]systemSample, 0, (1+blipped)*samples)
+	for minute := range samples {
+		at := start.Add(time.Duration(minute) * time.Minute)
+		inserted = append(
+			inserted,
+			systemSample{cluster: disconnected, pod: podA, at: at, value: float64(min(minute/9, 1))},
+		)
+		for i := range blipped {
+			value := 1.0
+			if minute == i%samples {
+				value = 0
+			}
+			inserted = append(
+				inserted,
+				systemSample{cluster: "cluster-blipped-" + strconv.Itoa(i), pod: podA, at: at, value: value},
+			)
+		}
+	}
+	f.insertSystemSamples(t, metric, false, inserted...)
+	got := f.groupValues(t, metric, minAggregation, observabilityv1.MetricGroup_METRIC_GROUP_CLUSTER, top, start, end)
+	if value, kept := got[disconnected]; !kept || value != 0 {
+		t.Fatalf("groups = %v, want %s drawn at 0", got, disconnected)
+	}
+	if len(got) != top+1 {
+		t.Fatalf("groups = %v, want %d kept groups and the rest", got, top)
 	}
 }

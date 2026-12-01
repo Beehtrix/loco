@@ -13,15 +13,19 @@ test("a component term keeps the groups that match it and drops the collectors",
 		"ui",
 		"controller",
 		"build-controller",
+		"agents",
+		"stores",
 		"clusters",
 	]);
-	expect(visibleGroups([token("component", "loco-api")]).map((g) => g.key)).toEqual(["api"]);
+	expect(visibleGroups([token("component", "loco-api")]).map((g) => g.key)).toEqual(["api", "stores"]);
 	expect(visibleGroups([token("component", "loco-*")]).map((g) => g.key)).toEqual([
 		"api",
 		"obs-proxy",
 		"ui",
 		"controller",
 		"build-controller",
+		"agents",
+		"stores",
 	]);
 });
 

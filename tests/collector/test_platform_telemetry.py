@@ -300,7 +300,7 @@ def test_worker_skips_only_logs_owned_by_the_control_plane(
     assert [record["body"]["stringValue"] for record in records] == ["unowned"]
 
 
-def test_controller_runtime_metrics_pass_the_platform_metrics_pipeline(
+def test_controller_and_agent_metrics_pass_the_platform_metrics_pipeline(
     configured_relays, tmp_path
 ):
     cluster = configured_relays["cluster-collector"]
@@ -343,6 +343,12 @@ def test_controller_runtime_metrics_pass_the_platform_metrics_pipeline(
         ]
         + [
             {
+                "resource": resource("loco-agent", RELEASE_NAMESPACE),
+                "scopeMetrics": [{"metrics": metrics}],
+            }
+        ]
+        + [
+            {
                 "resource": resource("workload", "loco-ws-tenant"),
                 "scopeMetrics": [{"metrics": metrics}],
             }
@@ -364,11 +370,11 @@ def test_controller_runtime_metrics_pass_the_platform_metrics_pipeline(
                 for scope in metrics["scopeMetrics"]
                 for metric in scope["metrics"]
             ],
-            4,
+            6,
         )
     assert {(attrs["service.name"], name) for attrs, name in received} == {
         (service, name)
-        for service in ("loco-controller", "loco-build-controller")
+        for service in ("loco-controller", "loco-build-controller", "loco-agent")
         for name in ("controller_runtime_reconcile_total", "workqueue_depth")
     }
     assert all(attrs["loco.telemetry.scope"] == "platform" for attrs, _ in received)

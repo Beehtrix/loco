@@ -37,6 +37,7 @@ func (a *Agent) reconnectLoop(ctx context.Context, attempt func(context.Context)
 		if elapsed >= a.cfg.HealthyStreamDuration {
 			backoff = newReconnectBackoff(a.cfg)
 		}
+		a.stats.reconnects.Add(1)
 		delay := backoff.Step()
 		slog.WarnContext(ctx, "sync stream error, reconnecting", "error", err, "delay", delay)
 
@@ -104,17 +105,21 @@ func (a *Agent) syncLoop(ctx context.Context) error {
 		RetryMaxDelay:  a.cfg.ReconcileRetryMaxDelay,
 	}
 	rec := reconciler.New(a.applier, func(applied *agentv1.Applied) {
+		a.stats.recordApplied(applied)
 		session.enqueue(&agentv1.SyncRequest{Message: &agentv1.SyncRequest_Applied{Applied: applied}})
 	}, reconcilerConfig)
 
+	buildOps := make(chan *agentv1.SyncResponse, a.cfg.BuildQueueSize)
+	a.stats.queues.Store(&syncQueues{outbound: session.outbound, builds: buildOps})
 	var workers sync.WaitGroup
 	defer func() {
 		cancel()
 		closeStream(ctx, stream)
 		workers.Wait()
+		a.stats.connected.Store(0)
+		a.stats.queues.Store(nil)
 	}()
 
-	buildOps := make(chan *agentv1.SyncResponse, a.cfg.BuildQueueSize)
 	sendErr := make(chan error, 1)
 	workers.Go(func() { rec.Run(streamCtx) })
 	workers.Go(func() { session.sendLoop(streamCtx, sendErr) })
@@ -140,6 +145,7 @@ func (a *Agent) syncLoop(ctx context.Context) error {
 		case err := <-recvErr:
 			return fmt.Errorf("receive sync message: %w", err)
 		case msg := <-received:
+			a.stats.connected.Store(1)
 			if keep := msg.GetKeepWorkspaces(); keep != nil {
 				if err := a.applier.KeepWorkspaces(streamCtx, keep.GetWorkspaceIds()); err != nil {
 					return fmt.Errorf("keep workspaces: %w", err)
@@ -245,7 +251,7 @@ func (a *Agent) reportInventory(ctx context.Context, session *syncSession, send 
 
 func (a *Agent) sendInventory(ctx context.Context, session *syncSession, send func(*agentv1.Inventory) error) error {
 	sequence := session.buildStartSequence.Load()
-	return a.builds.WithInventory(ctx, func(builds []*agentv1.InventoryBuild) error {
+	err := a.builds.WithInventory(ctx, func(builds []*agentv1.InventoryBuild) error {
 		return a.watcher.WithInventory(ctx, func(inventory *agentv1.Inventory) error {
 			inventory.BuildStartSequence = sequence
 			inventory.Builds = builds
@@ -256,6 +262,10 @@ func (a *Agent) sendInventory(ctx context.Context, session *syncSession, send fu
 			return send(inventory)
 		})
 	})
+	if err != nil && ctx.Err() == nil {
+		a.stats.inventoryFailures.Add(1)
+	}
+	return err
 }
 
 func buildStatusRequest(status *agentv1.BuildStatus) *agentv1.SyncRequest {

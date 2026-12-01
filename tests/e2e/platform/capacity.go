@@ -2,17 +2,28 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
-const capacityRelay = "loco-agent-capacity-relay"
+const (
+	capacityRelay = "loco-agent-capacity-relay"
+	// agentPod names the host agent in its own telemetry.
+	agentPod = "loco-worker-agent-e2e"
+	// agentMetricInterval is how often the host agent exports its own metrics.
+	agentMetricInterval = 5 * time.Second
+	platformOTLPPort    = 4318
+)
 
 // The test agent runs on the host. A fixture on kind's network relays its capacity port, and a
 // pod with the agent's name label relays that fixture, so the cluster collector discovers and
-// scrapes it the way it scrapes the chart's agent.
+// scrapes it the way it scrapes the chart's agent. The same pod relays the agent's own metrics,
+// forwarded from the host, to the cluster collector's platform pipeline.
 func (p *Platform) relayAgentCapacity(ctx context.Context) error {
 	name := p.capacityContainer()
 	port := p.agentVariable("LOCO_CAPACITY_METRICS_ADDRESS")
@@ -63,6 +74,12 @@ data:
             proxy_pass http://%[4]s:%[3]s;
         }
     }
+    server {
+        listen %[6]d;
+        location / {
+            proxy_pass http://cluster-collector-platform.%[7]s.svc.cluster.local:%[6]d;
+        }
+    }
 ---
 apiVersion: v1
 kind: Pod
@@ -80,6 +97,7 @@ spec:
       image: %[5]s
       ports:
         - containerPort: %[3]s
+        - containerPort: %[6]d
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
@@ -90,12 +108,29 @@ spec:
     - name: config
       configMap:
         name: %[1]s
-`, capacityRelay, locoNamespace, chartPort, strings.TrimSpace(ip), p.PublicImage)); err != nil {
+`, capacityRelay, locoNamespace, chartPort, strings.TrimSpace(ip), p.PublicImage, platformOTLPPort,
+		p.CollectorNamespace())); err != nil {
 		return err
 	}
-	_, err = p.Kubectl(ctx, "-n", locoNamespace, "wait", "--for=condition=Ready", "pod/"+capacityRelay,
-		"--timeout="+readyTimeout.String())
-	return err
+	if _, err = p.Kubectl(ctx, "-n", locoNamespace, "wait", "--for=condition=Ready", "pod/"+capacityRelay,
+		"--timeout="+readyTimeout.String()); err != nil {
+		return err
+	}
+	return p.forwardAgentMetrics(ctx)
+}
+
+// forwardAgentMetrics forwards the host agent's OTLP port to the relay pod's platform pipeline listener
+// for the rest of the run.
+func (p *Platform) forwardAgentMetrics(ctx context.Context) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:"+strconv.Itoa(p.ports.platformOTLP))
+	if err != nil {
+		return err
+	}
+	forward := p.newForward(p.runCtx, locoNamespace, "pod/"+capacityRelay, platformOTLPPort)
+	if err = forward.start(listener); err != nil {
+		return errors.Join(fmt.Errorf("forward the agent's metrics: %w", err), listener.Close())
+	}
+	return nil
 }
 
 // agentCapacityAddress is where the host agent serves its capacity endpoint.
