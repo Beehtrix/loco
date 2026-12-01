@@ -13,7 +13,7 @@ import { ToggleChip } from "@/components/design/ToggleChip";
 import { NEW_CLUSTER_PATH, systemAccess } from "@/lib/system";
 import { useMyScopes } from "@/hooks/useMyScopes";
 
-import { ClusterTable } from "./ClusterTable";
+import { ClusterTable, ControlPlaneEntry } from "./ClusterTable";
 import { useFleet } from "./shared";
 
 const PARAMS = {
@@ -37,6 +37,7 @@ export function SystemClusters() {
 			(a, b) => a.cluster.region.localeCompare(b.cluster.region) || a.cluster.name.localeCompare(b.cluster.name),
 		);
 	const filtered = needle !== "" || region !== "";
+	const unfiltered = !filtered && !removed;
 	const empty = filtered ? (
 		<EmptyState icon={<SearchXIcon />} title="No matches" query={needle} />
 	) : (
@@ -97,6 +98,7 @@ export function SystemClusters() {
 						/>
 					}
 				>
+					{unfiltered && <ControlPlaneEntry />}
 					<ClusterTable
 						rows={rows}
 						apiVersion={fleet.apiVersion}
