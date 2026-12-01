@@ -2,7 +2,7 @@ import { useTraceResources } from "./TraceColors";
 import { logOffset } from "./trace-time";
 import { aroundWindow } from "@/lib/obs-time";
 import { useTimePreferences } from "@/lib/useTimePreferences";
-import { useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { TraceSpan } from "@gen/loco/observability/v1/observability_pb";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { Button } from "@/components/design/Button";
@@ -64,6 +64,22 @@ export function TraceLogPanel({
 	const resizeRef = useRef<{ y: number; height: number } | null>(null);
 	const panelRef = useRef<HTMLElement>(null);
 	const rendered = () => panelRef.current?.offsetHeight ?? height;
+	const [bodyHeight, setBodyHeight] = useState(0);
+	const [wide, setWide] = useState(false);
+	useEffect(() => {
+		const body = panelRef.current?.parentElement;
+		if (!body) return undefined;
+		const measure = () => {
+			setBodyHeight(body.clientHeight);
+			setWide(window.matchMedia("(min-width: 1100px)").matches);
+		};
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(body);
+		return () => {
+			observer.disconnect();
+		};
+	}, []);
 	const descendants = useMemo(
 		() => descendantIds(trace, selected.spanId, children),
 		[trace, selected.spanId, children],
@@ -77,13 +93,15 @@ export function TraceLogPanel({
 		});
 	};
 	const clamp = (n: number) => Math.max(MIN_HEIGHT, Math.min(620, n));
+	const capped = wide && bodyHeight > 0;
+	const shownHeight = clamp(capped ? Math.min(height, 0.65 * bodyHeight) : height);
 	return (
 		<section
 			ref={panelRef}
 			aria-label="Trace bottom panel"
 			className={cn(
-				"tv-bottom relative flex min-h-[192px] shrink-0 flex-col border-t border-line bg-background",
-				!collapsed && "h-(--panel-h) min-[1100px]:h-auto min-[1100px]:basis-[min(var(--panel-h),65%)]",
+				"tv-bottom relative flex shrink-0 flex-col border-t border-line bg-background",
+				!collapsed && "h-(--panel-h) min-h-[192px] min-[1100px]:h-auto min-[1100px]:basis-[min(var(--panel-h),65%)]",
 			)}
 			style={{ "--panel-h": `${String(height)}px` } as CSSProperties}
 		>
@@ -92,7 +110,7 @@ export function TraceLogPanel({
 					role="separator"
 					aria-label="Resize bottom panel"
 					aria-orientation="horizontal"
-					aria-valuenow={height}
+					aria-valuenow={Math.round(shownHeight)}
 					aria-valuemin={MIN_HEIGHT}
 					aria-valuemax={620}
 					tabIndex={0}
