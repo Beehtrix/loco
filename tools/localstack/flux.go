@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/team-loco/loco/internal/workloadplatform"
 	"github.com/team-loco/loco/tools/internal/devicelogin"
 	"github.com/team-loco/loco/tools/internal/operatorrepo"
 )
@@ -205,6 +206,15 @@ func (cfg config) deployEntry(ctx context.Context, suspend bool, entry string) e
 		}
 	} else if statErr != nil {
 		return statErr
+	}
+	nodeInfo, err := cfg.kubectl(ctx, "get", "node", cfg.Cluster+"-control-plane", "-o",
+		`jsonpath={.status.nodeInfo.operatingSystem}/{.status.nodeInfo.architecture}`)
+	if err != nil {
+		return err
+	}
+	cfg.Platform, err = workloadplatform.Parse(strings.TrimSpace(string(nodeInfo)))
+	if err != nil {
+		return err
 	}
 	if err = cfg.mergeValues(repo); err != nil {
 		return err

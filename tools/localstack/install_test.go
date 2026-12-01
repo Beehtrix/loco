@@ -234,6 +234,7 @@ func TestDashboardUsesTheGatewayAPIHostname(t *testing.T) {
 
 func TestReleaseOverridesFollowCurrentFixtureInputs(t *testing.T) {
 	cfg := testConfig(t)
+	cfg.Platform = "linux/arm64"
 	repo := operatorrepo.Repository{
 		Path:    filepath.Join(cfg.State, "repo"),
 		Cluster: localIdentity,
@@ -288,6 +289,9 @@ func TestReleaseOverridesFollowCurrentFixtureInputs(t *testing.T) {
 	}
 	if err = yaml.Unmarshal(data, &control); err != nil {
 		t.Fatal(err)
+	}
+	if control.API.Env["LOCO_TARGET_PLATFORM"] != "linux/arm64" {
+		t.Fatalf("target platform = %q", control.API.Env["LOCO_TARGET_PLATFORM"])
 	}
 	if control.API.Env["CUSTOM_VALUE"] != "retained" ||
 		!strings.Contains(control.API.Env["AUTH_ISSUERS"], ":5856/dex") ||
