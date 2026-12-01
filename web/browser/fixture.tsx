@@ -1,0 +1,131 @@
+import type { DescService, MessageShape } from "@bufbuild/protobuf";
+import {
+	Code,
+	ConnectError,
+	createRouterTransport,
+	type Interceptor,
+	type ServiceImpl,
+	type Transport,
+} from "@connectrpc/connect";
+import { TransportProvider } from "@connectrpc/connect-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { NuqsAdapter } from "nuqs/adapters/react-router/v8";
+import type { ReactNode } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, onTestFinished } from "vitest";
+import { cleanup, render } from "vitest-browser-react";
+
+import "@/index.css";
+
+/** A response the test releases on cue. */
+export interface Held<T> {
+	response: Promise<T>;
+	release: (value: T) => void;
+	fail: (error: ConnectError) => void;
+}
+
+type Requests<S extends DescService> = {
+	[K in keyof S["method"]]: MessageShape<S["method"][K]["input"]>[];
+};
+
+/**
+ * A typed fake of the API. `on` implements the methods of a service a scenario needs; calling `on` for the
+ * same service again adds to it. A method nobody implemented answers Unimplemented. Call `on` before
+ * `renderApp`: the transport is built from what is implemented then. `requests` lists every call a method
+ * received, implemented or not, and `hold` keeps a response pending until the test releases it.
+ */
+export class FakeApi {
+	readonly #implementations = new Map<DescService, Partial<ServiceImpl<DescService>>>();
+	readonly #pending: ((error: ConnectError) => void)[] = [];
+	readonly #recorded = new Map<string, unknown[]>();
+
+	on<S extends DescService>(service: S, implementation: Partial<ServiceImpl<S>>): this {
+		this.#implementations.set(service, { ...this.#implementations.get(service), ...implementation });
+		return this;
+	}
+
+	/** The requests a method received, in order. */
+	requests<S extends DescService, K extends keyof Requests<S> & string>(service: S, method: K): Requests<S>[K] {
+		return this.#calls(service.typeName, method) as Requests<S>[K];
+	}
+
+	hold<T>(): Held<T> {
+		let release!: (value: T) => void;
+		let fail!: (error: ConnectError) => void;
+		const response = new Promise<T>((resolve, reject) => {
+			release = resolve;
+			fail = reject;
+		});
+		response.catch(() => undefined);
+		this.#pending.push(fail);
+		return { response, release, fail };
+	}
+
+	/** Fails every response still held, so no request outlives its test. */
+	releaseAll(): void {
+		for (const fail of this.#pending.splice(0)) fail(new ConnectError("test finished", Code.Canceled));
+	}
+
+	transport(): Transport {
+		const record: Interceptor = (next) => async (request) => {
+			if (!request.stream) this.#calls(request.service.typeName, request.method.localName).push(request.message);
+			return await next(request);
+		};
+		return createRouterTransport(
+			(router) => {
+				for (const [service, implementation] of this.#implementations) router.service(service, implementation);
+			},
+			{ transport: { interceptors: [record] } },
+		);
+	}
+
+	#calls(service: string, method: string): unknown[] {
+		const key = `${service}/${method}`;
+		const calls = this.#recorded.get(key) ?? [];
+		this.#recorded.set(key, calls);
+		return calls;
+	}
+}
+
+afterEach(() => {
+	localStorage.clear();
+	sessionStorage.clear();
+	history.replaceState(null, "", location.pathname);
+});
+
+// The app's NuqsAdapter defaults (src/App.tsx).
+const NUQS_DEFAULTS = { shallow: false, history: "push" } as const;
+
+/**
+ * Renders the real component under the app's providers: a fresh QueryClient, the Connect transport backed
+ * by `api`, a memory router at the URL `route` with the component mounted at the route pattern `path`
+ * (so `useParams` reads it), and the nuqs adapter. nuqs reads the browser's own URL, so the query string of
+ * `route` is also set on it. When the test ends the component unmounts first, then
+ * responses still held fail and the query cache clears.
+ */
+export async function renderApp(
+	ui: ReactNode,
+	{ api = new FakeApi(), route = "/", path = "*" }: { api?: FakeApi; route?: string; path?: string } = {},
+) {
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	onTestFinished(async () => {
+		await cleanup();
+		api.releaseAll();
+		queryClient.clear();
+	});
+	history.replaceState(null, "", `${location.pathname}${new URL(route, location.origin).search}`);
+	const router = createMemoryRouter(
+		[{ path, element: <NuqsAdapter defaultOptions={NUQS_DEFAULTS}>{ui}</NuqsAdapter> }],
+		{
+			initialEntries: [route],
+		},
+	);
+	const screen = await render(
+		<TransportProvider transport={api.transport()}>
+			<QueryClientProvider client={queryClient}>
+				<RouterProvider router={router} />
+			</QueryClientProvider>
+		</TransportProvider>,
+	);
+	return { ...screen, api, queryClient, router };
+}
