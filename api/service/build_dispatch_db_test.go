@@ -322,6 +322,9 @@ func TestCancelingASentBuildCancelsItOnTheCluster(t *testing.T) {
 		t.Fatalf("send pending: %v", err)
 	}
 	sent.take()
+	if err := session.reconcileInventory(f.ctx, &agentv1.Inventory{}); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := f.cancel(id); err != nil {
 		t.Fatalf("cancel: %v", err)
@@ -348,6 +351,38 @@ func TestCancelingASentBuildCancelsItOnTheCluster(t *testing.T) {
 		t.Fatalf("running: %v", err)
 	}
 	wantStatus(t, f.get(t, id), buildv1.BuildStatus_BUILD_STATUS_CANCELED)
+}
+
+func TestInventoryBeforeStartPreservesASentCancel(t *testing.T) {
+	t.Parallel()
+	f := newBuildFixture(t)
+	session, sent := f.dispatchSession()
+	inventory := &agentv1.Inventory{}
+	id := f.queued(t)
+	if err := session.sendPendingNow(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	sent.take()
+	if _, err := f.cancel(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.sendPendingNow(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := canceledBuilds(sent.take()); len(got) != 1 || got[0] != id {
+		t.Fatalf("canceled %v, want %s", got, id)
+	}
+	if err := session.reconcileInventory(f.ctx, inventory); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.sendPendingNow(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	cancels := canceledBuilds(sent.take())
+	t.Logf("inventory taken before start, received after cancel: repeated cancels=%d", len(cancels))
+	if len(cancels) != 0 {
+		t.Fatalf("resent cancels %v after the older inventory", cancels)
+	}
 }
 
 func TestASupersededBuildIsCanceledAndItsReplacementStarted(t *testing.T) {
@@ -505,6 +540,61 @@ func (f *buildFixture) row(t *testing.T, id string) genDb.Build {
 	return build
 }
 
+func TestInventoryInFlightPreservesASentBuild(t *testing.T) {
+	t.Parallel()
+	f := newBuildFixture(t)
+	sent := &sentMessages{}
+	session := newSyncSession(f.tokenModeServer(f.queries), f.clusterID, sent.send)
+	id := f.queued(t)
+	settle, err := session.applyInventoryChunk(f.ctx, &agentv1.Inventory{Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.sendPendingNow(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := startedBuilds(sent.take())
+	if len(first) != 1 || first[0].GetBuildId() != id {
+		t.Fatalf("started %v, want %s once", first, id)
+	}
+	if err := settle(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyQueuedReports(f.ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	starts := startedBuilds(sent.take())
+	credentials := f.buildCredentialCount(t, id)
+	t.Logf("inventory taken before send: repeated starts=%d, registry credentials=%d", len(starts), credentials)
+	if len(starts) != 0 || credentials != 1 {
+		t.Fatal("want no repeated start and one registry credential")
+	}
+	if err := session.reconcileInventory(f.ctx, &agentv1.Inventory{}); err != nil {
+		t.Fatal(err)
+	}
+	starts = startedBuilds(sent.take())
+	if len(starts) != 0 {
+		t.Fatalf("resent %v for an inventory received after the send but taken before it", starts)
+	}
+	if err := session.reconcileInventory(f.ctx, &agentv1.Inventory{
+		BuildStartSequence: first[0].GetSequence(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	starts = startedBuilds(sent.take())
+	if len(starts) != 1 || starts[0].GetBuildId() != id {
+		t.Fatalf("started %v, want the missing build", starts)
+	}
+	if starts[0].GetSequence() <= first[0].GetSequence() {
+		t.Fatal("resent build needs a later sequence")
+	}
+	t.Logf(
+		"inventory taken after send: repeated starts=%d, registry credentials=%d",
+		len(starts),
+		f.buildCredentialCount(t, id),
+	)
+}
+
 func TestInventoryRecoversBuildsAfterAReconnect(t *testing.T) {
 	t.Parallel()
 	f := newBuildFixture(t)
@@ -561,7 +651,10 @@ func TestInventoryRecoversBuildsAfterAReconnect(t *testing.T) {
 		t.Fatalf("queued build status = %s, want queued", status)
 	}
 
-	if err := session.reconcileInventory(f.ctx, &agentv1.Inventory{}); err != nil {
+	if err := session.reconcileInventory(
+		f.ctx,
+		&agentv1.Inventory{BuildStartSequence: starts[0].GetSequence()},
+	); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	if starts := startedBuilds(sent.take()); len(starts) != 1 || starts[0].GetBuildId() != queued {

@@ -11,11 +11,15 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/team-loco/loco/agent/pkg/buildwatch"
+	"github.com/team-loco/loco/agent/pkg/cronwatch"
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/team-loco/loco/gen/go/loco/agent/v1"
 	"github.com/team-loco/loco/gen/go/loco/agent/v1/agentv1connect"
 )
+
+const testSyncObjectID = "00000000-0000-0000-0000-000000000001"
 
 type inventoryServer struct {
 	agentv1connect.UnimplementedAgentServiceHandler
@@ -30,6 +34,7 @@ func (s *inventoryServer) Sync(_ context.Context, stream agentv1connect.AgentSer
 			return err
 		}
 		chunk := msg.GetInventoryChunk()
+		inventory.BuildStartSequence = chunk.GetBuildStartSequence()
 		inventory.Entries = append(inventory.Entries, chunk.GetEntries()...)
 		inventory.Builds = append(inventory.Builds, chunk.GetBuilds()...)
 		if chunk.GetComplete() {
@@ -42,7 +47,7 @@ func (s *inventoryServer) Sync(_ context.Context, stream agentv1connect.AgentSer
 func TestInventoryFitsTheHTTPTransportAtOneHundredThousandPlacements(t *testing.T) {
 	for _, count := range []int{0, 100000} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
-			inventory := &agentv1.Inventory{}
+			inventory := &agentv1.Inventory{BuildStartSequence: 7}
 			for i := range count {
 				inventory.Entries = append(inventory.Entries, &agentv1.InventoryEntry{
 					PlacementId: fmt.Sprintf("00000000-0000-0000-0000-%012d", i), Revision: 1,
@@ -92,7 +97,7 @@ func TestInventoryFitsTheHTTPTransportAtOneHundredThousandPlacements(t *testing.
 func TestInventoryStopsAfterAFailedChunk(t *testing.T) {
 	inventory := &agentv1.Inventory{Entries: make([]*agentv1.InventoryEntry, 3000)}
 	for i := range inventory.GetEntries() {
-		inventory.Entries[i] = &agentv1.InventoryEntry{PlacementId: "00000000-0000-0000-0000-000000000001", Revision: 1}
+		inventory.Entries[i] = &agentv1.InventoryEntry{PlacementId: testSyncObjectID, Revision: 1}
 	}
 	failed := errors.New("stream disconnected")
 	calls := 0
@@ -109,4 +114,44 @@ func TestInventoryStopsAfterAFailedChunk(t *testing.T) {
 	if !errors.Is(err, failed) || calls != 2 {
 		t.Fatalf("send = %v after %d calls, want the second chunk's error", err, calls)
 	}
+}
+
+func TestInventorySequencesProcessedBuildStarts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	a := &Agent{
+		builds: buildwatch.Disabled{}, watcher: bootstrapWatcher(t, ctx, 0),
+		crons: cronwatch.New(nil, testAgentNamespace),
+	}
+	session := &syncSession{outbound: make(chan *agentv1.SyncRequest), done: ctx.Done()}
+	ops := make(chan *agentv1.SyncResponse)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.runBuildOps(ctx, ops, session)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	start := func(sequence uint64) {
+		ops <- &agentv1.SyncResponse{Message: &agentv1.SyncResponse_StartBuild{
+			StartBuild: &agentv1.StartBuild{BuildId: testSyncObjectID, Sequence: sequence},
+		}}
+	}
+	check := func(want uint64) {
+		t.Helper()
+		if err := a.sendInventory(ctx, session, func(inventory *agentv1.Inventory) error {
+			if got := inventory.GetBuildStartSequence(); got != want {
+				t.Fatalf("inventory sequence = %d, want %d", got, want)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start(1)
+	check(0)
+	<-session.outbound
+	start(2)
+	check(1)
+	<-session.outbound
+	start(3)
+	check(2)
 }

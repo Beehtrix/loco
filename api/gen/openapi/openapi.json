@@ -10381,6 +10381,12 @@
             "type": "boolean",
             "title": "complete",
             "description": "Only the final chunk completes the snapshot. A disconnected partial snapshot is discarded."
+          },
+          "buildStartSequence": {
+            "type": "string",
+            "title": "build_start_sequence",
+            "format": "int64",
+            "description": "Last build start processed on this stream before taking the snapshot."
           }
         },
         "title": "Inventory",
@@ -10713,6 +10719,12 @@
             "title": "traceparent",
             "maxLength": 256,
             "description": "traceparent is the W3C trace context of the request that created the build, empty outside a trace."
+          },
+          "sequence": {
+            "type": "string",
+            "title": "sequence",
+            "format": "int64",
+            "description": "Increasing position of this build start on the sync stream."
           }
         },
         "title": "StartBuild",

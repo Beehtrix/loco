@@ -519,9 +519,11 @@ type Inventory struct {
 	Entries []*InventoryEntry      `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
 	Builds  []*InventoryBuild      `protobuf:"bytes,2,rep,name=builds,proto3" json:"builds,omitempty"`
 	// Only the final chunk completes the snapshot. A disconnected partial snapshot is discarded.
-	Complete      bool `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Complete bool `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
+	// Last build start processed on this stream before taking the snapshot.
+	BuildStartSequence uint64 `protobuf:"varint,5,opt,name=build_start_sequence,json=buildStartSequence,proto3" json:"build_start_sequence,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *Inventory) Reset() {
@@ -573,6 +575,13 @@ func (x *Inventory) GetComplete() bool {
 		return x.Complete
 	}
 	return false
+}
+
+func (x *Inventory) GetBuildStartSequence() uint64 {
+	if x != nil {
+		return x.BuildStartSequence
+	}
+	return 0
 }
 
 type InventoryEntry struct {
@@ -2091,7 +2100,9 @@ type StartBuild struct {
 	RegistryCredential string `protobuf:"bytes,10,opt,name=registry_credential,json=registryCredential,proto3" json:"registry_credential,omitempty"`
 	Platform           string `protobuf:"bytes,11,opt,name=platform,proto3" json:"platform,omitempty"`
 	// traceparent is the W3C trace context of the request that created the build, empty outside a trace.
-	Traceparent   string `protobuf:"bytes,12,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
+	Traceparent string `protobuf:"bytes,12,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
+	// Increasing position of this build start on the sync stream.
+	Sequence      uint64 `protobuf:"varint,13,opt,name=sequence,proto3" json:"sequence,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2208,6 +2219,13 @@ func (x *StartBuild) GetTraceparent() string {
 		return x.Traceparent
 	}
 	return ""
+}
+
+func (x *StartBuild) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
 }
 
 type CancelBuild struct {
@@ -2611,11 +2629,12 @@ const file_loco_agent_v1_agent_proto_rawDesc = "" +
 	"\bcron_run\x18\a \x01(\v2\x1c.loco.agent.v1.CronRunReportH\x00R\acronRun\x12B\n" +
 	"\vcron_missed\x18\b \x01(\v2\x1f.loco.agent.v1.CronMissedReportH\x00R\n" +
 	"cronMissedB\t\n" +
-	"\amessageJ\x04\b\x01\x10\x02R\tinventory\"\xac\x01\n" +
+	"\amessageJ\x04\b\x01\x10\x02R\tinventory\"\xde\x01\n" +
 	"\tInventory\x127\n" +
 	"\aentries\x18\x01 \x03(\v2\x1d.loco.agent.v1.InventoryEntryR\aentries\x125\n" +
 	"\x06builds\x18\x02 \x03(\v2\x1d.loco.agent.v1.InventoryBuildR\x06builds\x12\x1a\n" +
-	"\bcomplete\x18\x04 \x01(\bR\bcompleteJ\x04\b\x03\x10\x04R\rworkspace_ids\"\xbe\x01\n" +
+	"\bcomplete\x18\x04 \x01(\bR\bcomplete\x120\n" +
+	"\x14build_start_sequence\x18\x05 \x01(\x04R\x12buildStartSequenceJ\x04\b\x03\x10\x04R\rworkspace_ids\"\xbe\x01\n" +
 	"\x0eInventoryEntry\x12!\n" +
 	"\fplacement_id\x18\x01 \x01(\tR\vplacementId\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12,\n" +
@@ -2747,7 +2766,7 @@ const file_loco_agent_v1_agent_proto_rawDesc = "" +
 	"\fplacement_id\x18\x01 \x01(\tR\vplacementId\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12\x1f\n" +
 	"\vresource_id\x18\x03 \x01(\tR\n" +
-	"resourceId\"\xa8\x04\n" +
+	"resourceId\"\xc4\x04\n" +
 	"\n" +
 	"StartBuild\x12#\n" +
 	"\bbuild_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\abuildId\x12+\n" +
@@ -2764,7 +2783,8 @@ const file_loco_agent_v1_agent_proto_rawDesc = "" +
 	"\x13registry_credential\x18\n" +
 	" \x01(\tR\x12registryCredential\x12;\n" +
 	"\bplatform\x18\v \x01(\tB\x1f\xbaH\x1cr\x1aR\vlinux/amd64R\vlinux/arm64R\bplatform\x12*\n" +
-	"\vtraceparent\x18\f \x01(\tB\b\xbaH\x05r\x03\x18\x80\x02R\vtraceparent\"2\n" +
+	"\vtraceparent\x18\f \x01(\tB\b\xbaH\x05r\x03\x18\x80\x02R\vtraceparent\x12\x1a\n" +
+	"\bsequence\x18\r \x01(\x04R\bsequence\"2\n" +
 	"\vCancelBuild\x12#\n" +
 	"\bbuild_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\abuildId\"\x89\x02\n" +
 	"\tHeartbeat\x128\n" +
