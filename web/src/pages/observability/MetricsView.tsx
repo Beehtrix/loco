@@ -198,13 +198,15 @@ export function MetricsView() {
 	};
 	const definitions = [
 		{
-			metricName: percent ? "k8s.pod.cpu_limit_utilization" : "k8s.pod.cpu.usage",
+			metricName: "k8s.pod.cpu.usage",
+			shareOfLimit: percent,
 			aggregation: percent ? "max" : "avg",
 			sumPods: !percent && !perPod,
 			byPod: perPod,
 		},
 		{
-			metricName: percent ? "k8s.pod.memory.working_set_limit_utilization" : "k8s.pod.memory.working_set",
+			metricName: "k8s.pod.memory.working_set",
+			shareOfLimit: percent,
 			aggregation: percent ? "max" : "avg",
 			sumPods: !percent && !perPod,
 			byPod: perPod,

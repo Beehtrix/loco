@@ -83,7 +83,7 @@ describe("regional control-plane queries", () => {
 		const input = {
 			workspaceId,
 			resourceIds: [],
-			metricName: "k8s.pod.cpu_limit_utilization",
+			metricName: "k8s.pod.cpu.usage",
 			spanMs: 6 * HOUR_MS,
 		};
 		expect(metricsQueryOptions(transport, { ...input, environmentId: "" }).enabled).toBe(false);
