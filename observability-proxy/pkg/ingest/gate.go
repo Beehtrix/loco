@@ -78,13 +78,14 @@ type snapshot struct {
 	retention *ingestv1.Retention
 	// workspaces maps each resource of the placed workspaces to its workspace.
 	workspaces map[string]string
+	// fetchedAt is when the ListPlacementWindows call that returned the snapshot started.
+	fetchedAt time.Time
 }
 
 type clusterPlacements struct {
-	mu        sync.Mutex
-	snapshot  snapshot
-	revoked   bool
-	fetchedAt time.Time
+	mu       sync.Mutex
+	snapshot snapshot
+	revoked  bool
 }
 
 func NewGate(cfg GateConfig) *Gate {
@@ -101,6 +102,7 @@ func NewGate(cfg GateConfig) *Gate {
 }
 
 func (g *Gate) Admit(ctx context.Context, authorization string) (*Admission, error) {
+	arrived := time.Now()
 	token, ok := bearer.Token(authorization)
 	if !ok {
 		return nil, ErrUnauthenticated
@@ -112,7 +114,9 @@ func (g *Gate) Admit(ctx context.Context, authorization string) (*Admission, err
 	if err != nil {
 		return nil, err
 	}
-	admission := &Admission{gate: g, cluster: g.cluster(claims.ClusterID), token: token, ClusterID: claims.ClusterID}
+	admission := &Admission{
+		gate: g, cluster: g.cluster(claims.ClusterID), token: token, ClusterID: claims.ClusterID, arrived: arrived,
+	}
 	if err := admission.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -211,7 +215,7 @@ func (g *Gate) cluster(id string) *clusterPlacements {
 func (c *clusterPlacements) load(ctx context.Context, g *Gate, token string, maxAge time.Duration) (snapshot, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.fetchedAt.IsZero() || time.Since(c.fetchedAt) >= maxAge {
+	if c.snapshot.fetchedAt.IsZero() || time.Since(c.snapshot.fetchedAt) >= maxAge {
 		if err := c.fetch(ctx, g, token); err != nil {
 			return snapshot{}, err
 		}
@@ -222,7 +226,43 @@ func (c *clusterPlacements) load(ctx context.Context, g *Gate, token string, max
 	return c.snapshot, nil
 }
 
+// loadSince returns a snapshot fetched at or after since, fetching at most once per refetch interval.
+func (c *clusterPlacements) loadSince(ctx context.Context, g *Gate, token string, since time.Time) (snapshot, error) {
+	c.mu.Lock()
+	stale := c.snapshot.fetchedAt.Before(since)
+	wait := time.Until(c.snapshot.fetchedAt.Add(g.cfg.RefetchInterval))
+	c.mu.Unlock()
+	if stale {
+		if err := sleep(ctx, wait); err != nil {
+			return snapshot{}, err
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.snapshot.fetchedAt.Before(since) {
+		if err := c.fetch(ctx, g, token); err != nil {
+			return snapshot{}, err
+		}
+	}
+	if c.revoked {
+		return snapshot{}, ErrClusterRevoked
+	}
+	return c.snapshot, nil
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait for a placement refetch: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (c *clusterPlacements) fetch(ctx context.Context, g *Gate, token string) error {
+	started := time.Now()
 	ctx, info := connect.NewClientContext(ctx)
 	info.RequestHeader().Set("Authorization", bearer.Header(token))
 	since := time.Now().Add(-g.cfg.MaxRecordLateness - g.cfg.ClockSkew)
@@ -231,8 +271,7 @@ func (c *clusterPlacements) fetch(ctx context.Context, g *Gate, token string) er
 	})
 	if err != nil && connect.CodeOf(err) == connect.CodePermissionDenied {
 		c.revoked = true
-		c.snapshot = snapshot{}
-		c.fetchedAt = time.Now()
+		c.snapshot = snapshot{fetchedAt: started}
 		return nil
 	}
 	if err != nil && connect.CodeOf(err) == connect.CodeUnauthenticated {
@@ -255,9 +294,10 @@ func (c *clusterPlacements) fetch(ctx context.Context, g *Gate, token string) er
 		}
 		windows = append(windows, entry)
 	}
-	c.snapshot = snapshot{windows: windows, retention: resp.GetRetention(), workspaces: resp.GetResourceWorkspaces()}
+	c.snapshot = snapshot{
+		windows: windows, retention: resp.GetRetention(), workspaces: resp.GetResourceWorkspaces(), fetchedAt: started,
+	}
 	c.revoked = false
-	c.fetchedAt = time.Now()
 	return nil
 }
 
@@ -270,7 +310,8 @@ type Admission struct {
 	cluster      *clusterPlacements
 	token        string
 	placements   snapshot
-	refetched    bool
+	// arrived is when the request reached the proxy.
+	arrived time.Time
 }
 
 type verdict string
@@ -305,16 +346,21 @@ func (a *Admission) check(ctx context.Context, workspaceID, resourceID string, a
 		return rejectTooLate, nil
 	}
 	result := a.match(workspaceID, resourceID, at)
-	if result == accepted || a.refetched {
+	if result == accepted || !a.mayBeNewlyPlaced(at) {
 		return result, nil
 	}
-	a.refetched = true
-	placements, err := a.cluster.load(ctx, a.gate, a.token, a.gate.cfg.RefetchInterval)
+	placements, err := a.cluster.loadSince(ctx, a.gate, a.token, a.arrived)
 	if err != nil {
 		return accepted, err
 	}
 	a.placements = placements
 	return a.match(workspaceID, resourceID, at), nil
+}
+
+// mayBeNewlyPlaced reports whether a record at this time can belong to a window the snapshot predates.
+func (a *Admission) mayBeNewlyPlaced(at time.Time) bool {
+	fetchedAt := a.placements.fetchedAt
+	return fetchedAt.Before(a.arrived) && !at.Before(fetchedAt.Add(-a.gate.cfg.ClockSkew))
 }
 
 func (a *Admission) match(workspaceID, resourceID string, at time.Time) verdict {
