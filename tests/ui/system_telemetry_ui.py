@@ -240,6 +240,10 @@ with session(repo / "tests/ui/out/system-telemetry") as browser:
     expect(page).to_have_url(re.compile(cluster["id"]))
     assert filtered.value.request.post_data_json["installation"] is True
 
+    # The installation scope reads back as far as its retention, not only the past minute.
+    page.goto(ui + "/system/metrics?range=6h")
+    expect(page.locator("[data-time-range-picker]")).to_contain_text("Past 6 hours")
+
     # Clearing the filter shows every component's group.
     page.goto(ui + "/system/metrics")
     for group in (
