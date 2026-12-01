@@ -1,0 +1,180 @@
+import { create } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { PrincipalSnapshotSchema } from "@gen/loco/audit/v1/audit_pb";
+
+import { ConfigService } from "@gen/loco/config/v1/config_pb";
+import { DeploymentSchema, DeploymentService } from "@gen/loco/deployment/v1/deployment_pb";
+import { EnvironmentService } from "@gen/loco/environment/v1/environment_pb";
+import { ObservabilityService } from "@gen/loco/observability/v1/observability_pb";
+import { OrgService } from "@gen/loco/org/v1/org_pb";
+import { ResourceService, ResourceType } from "@gen/loco/resource/v1/resource_pb";
+import { EntityType, Scope, TokenService } from "@gen/loco/token/v1/token_pb";
+import { UserService } from "@gen/loco/user/v1/user_pb";
+import { WorkspaceService } from "@gen/loco/workspace/v1/workspace_pb";
+
+import { BuildService, BuildStatus } from "@gen/loco/build/v1/build_pb";
+import { WebhookService } from "@gen/loco/webhook/v1/webhook_pb";
+import {
+	dashboardApi,
+	resources as dashboardResources,
+	deployments as dashboardDeployments,
+} from "../dashboard/dashboard-fixture";
+
+export const longName = "checkout-payments-reconciliation-worker-eu";
+const resources = dashboardResources.map((resource, i) => ({
+	...resource,
+	name: i === 0 ? longName : "api",
+	slug: i === 0 ? longName : "api",
+	createdBy: "user-1",
+	createdAt: timestampFromMs(Date.now() - 3_600_000),
+}));
+const deployments = dashboardDeployments.map((deployment, i) =>
+	create(DeploymentSchema, {
+		...deployment,
+		resourceName: resources[i]!.name,
+		requestedBy: create(PrincipalSnapshotSchema, { id: "user-1", name: "Olivia Owner", type: "user" }),
+	}),
+);
+export const base = "/org/org-1/wks/wks-1";
+
+export function tableApi() {
+	return dashboardApi()
+		.on(UserService, { whoAmI: () => ({ user: { id: "user-1", name: "Olivia Owner" } }) })
+		.on(TokenService, {
+			listTokens: () => ({
+				tokens: [
+					{
+						name: "ci-deploy-checkout-payments-reconciliation",
+						entityType: EntityType.ORGANIZATION,
+						entityId: "org-1",
+						createdBy: "user-1",
+						expiresAt: timestampFromMs(Date.now() + 3_600_000),
+						scopes: [],
+					},
+				],
+			}),
+			getScopes: () => ({
+				scopes: [Scope.READ, Scope.WRITE, Scope.ADMIN].map((scope) => ({
+					entityType: EntityType.SYSTEM,
+					scope,
+				})),
+			}),
+		})
+		.on(OrgService, {
+			listUserOrgs: () => ({
+				orgs: [
+					{ id: "org-1", name: "acme" },
+					{ id: "org-beta", name: "beta" },
+				],
+				totalCount: 2,
+			}),
+			getOrg: () => ({ organization: { id: "org-1", name: "acme", ownerId: "user-1" } }),
+			getOrgLimits: () => ({
+				limits: { limits: { webhooksPerWorkspace: 10, tokensPerEntity: 20, expiredTokenRetentionDays: 30 }, usage: {} },
+			}),
+			listOrgMembers: () => ({ members: [{ user: { id: "user-1", name: "Olivia Owner" } }] }),
+			listOrgPeople: () => ({
+				people: [
+					{
+						person: {
+							case: "member",
+							value: { user: { id: "user-member", name: "Max Member" }, scopes: ["member"] },
+						},
+					},
+				],
+				totalCount: 2,
+				memberCount: 2,
+			}),
+		})
+		.on(WorkspaceService, {
+			getWorkspace: () => ({
+				workspace: {
+					id: "wks-1",
+					orgId: "org-1",
+					name: "shared",
+					effectiveRetention: { logDays: 7, metricDays: 7, traceDays: 7 },
+				},
+			}),
+			listOrgWorkspaces: () => ({
+				workspaces: [
+					{ id: "wks-1", orgId: "org-1", name: "shared" },
+					{ id: "wks-sibling", orgId: "org-1", name: "sibling" },
+				],
+				totalCount: 2,
+			}),
+			listWorkspaceMembers: () => ({ members: [{ userId: "user-1", userName: "Olivia Owner" }] }),
+		})
+		.on(EnvironmentService, {
+			listEnvironments: () => ({
+				environments: [
+					{ id: "env-1", workspaceId: "wks-1", slug: "production", name: "Production" },
+					{ id: "env-staging", workspaceId: "wks-1", slug: "staging", name: "Staging EU West" },
+				],
+			}),
+		})
+		.on(ConfigService, {
+			getConfig: () => ({
+				countLimits: { tokensPerEntity: 20, orgsPerUser: 10 },
+				historyRetention: { events: { seconds: 604800n }, buildImagesPerResource: 7 },
+				systemRetentionDays: 7,
+				serviceDefaults: { cpu: "100m", memory: "128Mi", minReplicas: 1, maxReplicas: 1 },
+			}),
+		})
+		.on(ResourceService, {
+			listWorkspaceResources: (request) => ({
+				resources: request.type === ResourceType.CRON ? [] : resources,
+				totalCount: request.type === ResourceType.CRON ? 0 : 2,
+			}),
+			getResource: (request) => ({ resource: resources.find((resource) => resource.id === request.key.value) }),
+			listOrgResources: () => ({
+				resources: resources.map(({ id, name, slug, workspaceId }) => ({
+					id,
+					name,
+					slug,
+					workspaceId,
+					orgId: "org-1",
+				})),
+			}),
+			listResourceOutputs: () => ({ resources: [] }),
+			getResourceEnv: () => ({ env: {} }),
+		})
+		.on(DeploymentService, {
+			listDeployments: (request) => ({
+				deployments: deployments.filter(
+					(deployment) => request.resourceId === "" || deployment.resourceId === request.resourceId,
+				),
+			}),
+			getDeployment: (request) => ({
+				deployment: deployments.find((deployment) => deployment.id === request.deploymentId),
+			}),
+		})
+		.on(ObservabilityService, { queryLogs: () => ({ entries: [] }) })
+		.on(BuildService, {
+			listBuilds: () => ({
+				builds: [
+					{
+						id: "build-1",
+						resourceId: "res-1",
+						status: BuildStatus.SUCCEEDED,
+						sourceType: "upload",
+						requestedBy: create(PrincipalSnapshotSchema, { id: "user-1", name: "Olivia Owner", type: "user" }),
+						createdAt: timestampFromMs(Date.now() - 60_000),
+						finishedAt: timestampFromMs(Date.now()),
+					},
+				],
+				totalCount: 1,
+			}),
+		})
+		.on(WebhookService, {
+			listWebhooks: () => ({
+				webhooks: [
+					{
+						id: "hook-1",
+						url: "https://hooks.invalid/checkout/payments/reconciliation",
+						eventTypes: ["resource.created"],
+					},
+				],
+			}),
+			listWebhookDeliveries: () => ({ deliveries: [] }),
+		});
+}
