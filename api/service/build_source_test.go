@@ -30,17 +30,18 @@ const (
 )
 
 type fakeResolver struct {
-	digest string
-	err    error
-	mu     sync.Mutex
-	calls  []string
+	digest          string
+	entrypoint, cmd []string
+	err             error
+	mu              sync.Mutex
+	calls           []string
 }
 
-func (f *fakeResolver) Resolve(_ context.Context, ref name.Reference) (string, error) {
+func (f *fakeResolver) Resolve(_ context.Context, ref name.Reference) (imageresolver.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, ref.Name())
-	return f.digest, f.err
+	return imageresolver.Result{Digest: f.digest, Entrypoint: f.entrypoint, Cmd: f.cmd}, f.err
 }
 
 func connectCode(t *testing.T, err error) connect.Code {
@@ -338,7 +339,7 @@ func TestImageErrorsOnWire(t *testing.T) {
 func TestResolveImage(t *testing.T) {
 	t.Parallel()
 	workspaceID := uuid.New()
-	resolver := &fakeResolver{digest: testDigest}
+	resolver := &fakeResolver{digest: testDigest, entrypoint: []string{"/image/start"}, cmd: []string{"serve"}}
 	server := &DeploymentServer{resolver: resolver, authz: authz.New(nil)}
 	req := &deploymentv1.ResolveImageRequest{WorkspaceId: workspaceID.String(), Image: testPublicImage}
 	if _, err := server.ResolveImage(t.Context(), req); connect.CodeOf(err) != connect.CodeUnauthenticated {
@@ -356,5 +357,8 @@ func TestResolveImage(t *testing.T) {
 	}
 	if want := "index.docker.io/library/nginx:1.27@" + testDigest; result.GetImage() != want {
 		t.Fatalf("image = %q, want %q", result.GetImage(), want)
+	}
+	if !slices.Equal(result.GetEntrypoint(), resolver.entrypoint) || !slices.Equal(result.GetCmd(), resolver.cmd) {
+		t.Fatalf("defaults = %v", result)
 	}
 }

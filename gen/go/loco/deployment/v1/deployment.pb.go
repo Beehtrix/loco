@@ -455,10 +455,14 @@ func (x *Scalers) GetCpuTarget() int32 {
 
 // BuildSource defines where the code comes from.
 type BuildSource struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Type          string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`   // "dockerfile" (build_id of a succeeded build) or "image" (public image reference, pinned by digest)
-	Image         string                 `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"` // final image or pre-built
-	BuildId       *string                `protobuf:"bytes,3,opt,name=build_id,json=buildId,proto3,oneof" json:"build_id,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Type    string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`   // "dockerfile" (build_id of a succeeded build) or "image" (public image reference, pinned by digest)
+	Image   string                 `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"` // final image or pre-built
+	BuildId *string                `protobuf:"bytes,3,opt,name=build_id,json=buildId,proto3,oneof" json:"build_id,omitempty"`
+	// The API sets this from the image config.
+	Entrypoint []string `protobuf:"bytes,4,rep,name=entrypoint,proto3" json:"entrypoint,omitempty"`
+	// The API sets this from the image config.
+	Cmd           []string `protobuf:"bytes,5,rep,name=cmd,proto3" json:"cmd,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -512,6 +516,20 @@ func (x *BuildSource) GetBuildId() string {
 		return *x.BuildId
 	}
 	return ""
+}
+
+func (x *BuildSource) GetEntrypoint() []string {
+	if x != nil {
+		return x.Entrypoint
+	}
+	return nil
+}
+
+func (x *BuildSource) GetCmd() []string {
+	if x != nil {
+		return x.Cmd
+	}
+	return nil
 }
 
 // ObservabilityConfig controls automatic application SDK environment configuration.
@@ -3259,8 +3277,12 @@ func (x *ResolveImageRequest) GetImage() string {
 }
 
 type ResolveImageResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Image         string                 `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Image string                 `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
+	// The API sets this from the image config.
+	Entrypoint []string `protobuf:"bytes,2,rep,name=entrypoint,proto3" json:"entrypoint,omitempty"`
+	// The API sets this from the image config.
+	Cmd           []string `protobuf:"bytes,3,rep,name=cmd,proto3" json:"cmd,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3300,6 +3322,20 @@ func (x *ResolveImageResponse) GetImage() string {
 		return x.Image
 	}
 	return ""
+}
+
+func (x *ResolveImageResponse) GetEntrypoint() []string {
+	if x != nil {
+		return x.Entrypoint
+	}
+	return nil
+}
+
+func (x *ResolveImageResponse) GetCmd() []string {
+	if x != nil {
+		return x.Cmd
+	}
+	return nil
 }
 
 // SourceCommit is client-reported metadata, not a verified source identity.
@@ -3380,11 +3416,15 @@ const file_loco_deployment_v1_deployment_proto_rawDesc = "" +
 	"\n" +
 	"cpu_target\x18\x02 \x01(\x05B\t\xbaH\x06\x1a\x04\x18d(\x00H\x00R\tcpuTarget\x88\x01\x01:\x9a\x01\xbaH\x96\x01\x1a\x93\x01\n" +
 	"\x17scalers.target_required\x128enabled autoscaling needs a CPU target between 1 and 100\x1a>!this.enabled || (has(this.cpu_target) && this.cpu_target > 0)B\r\n" +
-	"\v_cpu_targetJ\x04\b\x03\x10\x04R\rmemory_target\"\xd7\x01\n" +
+	"\v_cpu_targetJ\x04\b\x03\x10\x04R\rmemory_target\"\x89\x02\n" +
 	"\vBuildSource\x12\x1b\n" +
 	"\x04type\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x04type\x12t\n" +
 	"\x05image\x18\x02 \x01(\tB^\xbaH[\xd8\x01\x01rV2T^([a-z0-9\\-._]+(:[0-9]+)?(/[a-z0-9\\-._]+)*)(:[a-z0-9\\-._]+)?(@sha256:[a-f0-9]{64})?$R\x05image\x12(\n" +
-	"\bbuild_id\x18\x03 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\abuildId\x88\x01\x01B\v\n" +
+	"\bbuild_id\x18\x03 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01H\x00R\abuildId\x88\x01\x01\x12\x1e\n" +
+	"\n" +
+	"entrypoint\x18\x04 \x03(\tR\n" +
+	"entrypoint\x12\x10\n" +
+	"\x03cmd\x18\x05 \x03(\tR\x03cmdB\v\n" +
 	"\t_build_id\"K\n" +
 	"\x13ObservabilityConfig\x12$\n" +
 	"\vinject_otel\x18\x01 \x01(\bH\x00R\n" +
@@ -3668,9 +3708,13 @@ const file_loco_deployment_v1_deployment_proto_rawDesc = "" +
 	"\bprevious\x18\x02 \x01(\v2\x1e.loco.deployment.v1.DeploymentR\bprevious\"a\n" +
 	"\x13ResolveImageRequest\x12+\n" +
 	"\fworkspace_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\vworkspaceId\x12\x1d\n" +
-	"\x05image\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x05image\",\n" +
+	"\x05image\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x05image\"^\n" +
 	"\x14ResolveImageResponse\x12\x14\n" +
-	"\x05image\x18\x01 \x01(\tR\x05image\"v\n" +
+	"\x05image\x18\x01 \x01(\tR\x05image\x12\x1e\n" +
+	"\n" +
+	"entrypoint\x18\x02 \x03(\tR\n" +
+	"entrypoint\x12\x10\n" +
+	"\x03cmd\x18\x03 \x03(\tR\x03cmd\"v\n" +
 	"\fSourceCommit\x126\n" +
 	"\x03sha\x18\x01 \x01(\tB$\xbaH!r\x1f2\x1d^([0-9a-f]{40}|[0-9a-f]{64})$R\x03sha\x12\x14\n" +
 	"\x05dirty\x18\x02 \x01(\bR\x05dirty\x12\x18\n" +

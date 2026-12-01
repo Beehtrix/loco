@@ -13626,6 +13626,22 @@
             ],
             "title": "build_id",
             "format": "uuid"
+          },
+          "entrypoint": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "entrypoint",
+            "description": "The API sets this from the image config."
+          },
+          "cmd": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "cmd",
+            "description": "The API sets this from the image config."
           }
         },
         "title": "BuildSource",
@@ -15094,6 +15110,22 @@
           "image": {
             "type": "string",
             "title": "image"
+          },
+          "entrypoint": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "entrypoint",
+            "description": "The API sets this from the image config."
+          },
+          "cmd": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "cmd",
+            "description": "The API sets this from the image config."
           }
         },
         "title": "ResolveImageResponse",

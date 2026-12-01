@@ -26,7 +26,9 @@ state = load_state(
 )
 workspace = state["workspaces"]["acme/shared"]
 org = state["orgs"]["acme"]["id"]
-defaults = call(state, "loco.config.v1.ConfigService/GetConfig", {})["serviceDefaults"]
+config = call(state, "loco.config.v1.ConfigService/GetConfig", {})
+defaults = config["serviceDefaults"]
+cron_defaults = config["cronDefaults"]
 region = "us-ca-1"
 cluster = evidence.seed_cluster(state, region)
 out = Path(args.out)
@@ -47,6 +49,8 @@ resource = evidence.seed_resources(
                         "build": {
                             "type": "image",
                             "image": "registry.example.com/echo:1",
+                            "entrypoint": ["/stored/start"],
+                            "cmd": ["--name=hello world", "--port=8080"],
                         },
                         "regions": {
                             region: {
@@ -66,6 +70,48 @@ resource = evidence.seed_resources(
     ],
 )[f"acme/shared/{name}"]
 
+environment = sql(
+    state,
+    f"SELECT environment_id FROM resource_environments WHERE resource_id='{resource}';",
+)
+cron_settings = {
+    "schedule": "0 3 * * *",
+    "timeoutSeconds": cron_defaults["timeoutSeconds"],
+    "observability": cron_defaults["observability"],
+    "regions": {region: {"enabled": True, "cpu": "100m", "memory": "128Mi"}},
+}
+cron = call(
+    state,
+    "loco.resource.v1.ResourceService/CreateResource",
+    {
+        "workspaceId": workspace,
+        "environmentId": environment,
+        "name": "command-cron",
+        "type": "RESOURCE_TYPE_CRON",
+        "spec": {"cron": cron_settings},
+    },
+)["resourceId"]
+cron_spec = evidence.sql_literal(
+    json.dumps(
+        {
+            **cron_settings,
+            "platform": "linux/amd64",
+            "regions": {region: {"cpu": "100m", "memory": "128Mi"}},
+            "build": {
+                "type": "image",
+                "image": "registry.example.com/backup:1",
+                "entrypoint": ["/stored/start"],
+                "cmd": ["--name=hello world", "--port=8080"],
+            },
+        }
+    )
+)
+sql(
+    state,
+    f"INSERT INTO deployments(resource_id,environment_id,status,spec,spec_version,trigger,requested_by_audit_id) "
+    f"SELECT '{cron}',environment_id,'running',{cron_spec},1,'deploy',requested_by_audit_id FROM deployments WHERE resource_id='{resource}' LIMIT 1;",
+)
+
 
 def stored_spec():
     return json.loads(
@@ -81,13 +127,33 @@ digest = "sha256:" + "a" * 64
 with session(out) as browser:
     context, page, errors = open_page(browser, state=state)
     sent = []
+    image_checks = []
+
+    # Registry metadata is replayed; these assertions cover rendering and submitted overrides.
+    def resolve_image(route):
+        body = route.request.post_data_json
+        image_checks.append(body)
+        image = body["image"].split("@")[0]
+        result = {"image": image + "@" + digest}
+        if image.endswith(":4"):
+            result["cmd"] = ["--serve"]
+        elif not image.endswith(":3"):
+            result.update(
+                entrypoint=["/edited/start"], cmd=["--name=hello world", "--port=8080"]
+            )
+        route.fulfill(json=result)
+
+    context.route("**/loco.deployment.v1.DeploymentService/ResolveImage", resolve_image)
 
     def create_deployment(route):
         body = route.request.post_data_json
-        sent.append(body["spec"]["service"])
+        sent.append(json.loads(json.dumps(body["spec"]["service"])))
         build = body["spec"]["service"]["build"]
         if "@" not in build["image"]:
             build["image"] += "@" + digest
+        if "entrypoint" not in build:
+            build["entrypoint"] = ["/edited/start"]
+            build["cmd"] = ["--name=hello world", "--port=8080"]
         # Stores the requested spec as the active snapshot; the fixture image has no registry.
         runtime = evidence.sql_literal(json.dumps(body["spec"]["service"]))
         deployment = sql(
@@ -112,7 +178,13 @@ with session(out) as browser:
     command = section.get_by_role("textbox", name="Command", exact=True)
     arguments = section.get_by_role("textbox", name="Arguments", exact=True)
     expect(command).to_have_value("")
+    expect(command).to_have_attribute("placeholder", "/stored/start")
     expect(arguments).to_have_value("-text=old")
+    expect(arguments).to_have_attribute(
+        "placeholder", "--name=hello world\n--port=8080"
+    )
+    expect(page.get_by_role("button", name="Discard", exact=True)).to_have_count(0)
+    assert not image_checks, image_checks
 
     def save():
         with expect_rpc(
@@ -134,6 +206,8 @@ with session(out) as browser:
         )
 
     command.fill("/http-echo")
+    expect(arguments).to_have_attribute("placeholder", "No arguments")
+    expect(section).not_to_contain_text("Replaces the image CMD")
     arguments.fill("-listen=:8080\n\n-text=hello, world\n")
     expect(page.get_by_text("2 unsaved changes", exact=True)).to_be_visible()
     save()
@@ -179,10 +253,33 @@ with session(out) as browser:
     tag.fill("2")
     expect(image).not_to_contain_text("Pinned to")
     save()
-    assert sent[-1]["build"]["image"] == f"registry.example.com/echo:2@{digest}", sent
+    assert sent[-1]["build"]["image"] == "registry.example.com/echo:2", sent
     page.reload()
     expect(tag).to_have_value("2")
     expect(image).to_contain_text(f"Pinned to {digest}")
+    expect(command).to_have_attribute("placeholder", "/edited/start")
+    tag.fill("3")
+    expect(command).to_have_attribute("placeholder", "Uses the image's ENTRYPOINT")
+    expect(arguments).to_have_attribute("placeholder", "Uses the image's CMD")
+    tag.fill("4")
+    expect(command).to_have_attribute("placeholder", "Uses the image's ENTRYPOINT")
+    expect(arguments).to_have_attribute("placeholder", "--serve")
+    page.get_by_role("button", name="Discard", exact=True).click()
+    expect(command).to_have_attribute("placeholder", "/edited/start")
+
+    page.goto(
+        state["ui_url"]
+        + f"/org/{org}/wks/{workspace}/resource/{cron}?env=production&tab=settings"
+    )
+    cron_command = page.get_by_role("textbox", name="Command", exact=True)
+    cron_args = page.get_by_role("textbox", name="Arguments", exact=True)
+    expect(cron_command).to_have_attribute("placeholder", "/stored/start")
+    expect(cron_args).to_have_attribute(
+        "placeholder", "--name=hello world\n--port=8080"
+    )
+    expect(cron_command).to_have_value("")
+    expect(cron_args).to_have_value("")
+    expect(page.get_by_role("button", name="Discard", exact=True)).to_have_count(0)
     assert not errors, errors
     context.close()
 print("Settings command suite passed")

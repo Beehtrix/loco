@@ -289,7 +289,7 @@ export function SettingsView({
 				</nav>
 				<div ref={sectionsRef} className="flex min-w-0 flex-col">
 					<ImageSection {...props} />
-					<CommandSection {...props} />
+					<CommandSection {...props} workspaceId={resource.workspaceId} />
 					<ScalingSection {...props} sizes={sizes} sectionRef={focus === "scaling" ? scrollToSection : undefined} />
 					<SizeSection {...props} sizes={sizes} />
 					<VariablesSection

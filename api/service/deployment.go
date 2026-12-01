@@ -238,7 +238,11 @@ func (s *DeploymentServer) ResolveImage(
 	if err != nil {
 		return nil, err
 	}
-	return &deploymentv1.ResolveImageResponse{Image: pinned.GetImage()}, nil
+	return &deploymentv1.ResolveImageResponse{
+		Image:      pinned.GetImage(),
+		Entrypoint: pinned.GetEntrypoint(),
+		Cmd:        pinned.GetCmd(),
+	}, nil
 }
 
 var errSourceDeployment = rpcerr.NewCoded(

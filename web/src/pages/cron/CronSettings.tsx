@@ -363,7 +363,12 @@ export function CronSettingsView({
 						title="Start command"
 						hint="What each run executes. The run succeeds when it exits with code 0."
 					>
-						<CommandFields value={form} disabled={disabled} onChange={patch} />
+						<CommandFields
+							defaults={imageEdited ? imageCheck.defaults : build}
+							value={form}
+							disabled={disabled}
+							onChange={patch}
+						/>
 					</SettingsBlock>
 					<SettingsBlock id="set-env" title="Variables" hint="Available to every run.">
 						<fieldset disabled={disabled} className="m-0 min-w-0 border-0 p-0">

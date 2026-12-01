@@ -1,7 +1,7 @@
 import { createClient, type Transport } from "@connectrpc/connect";
 import { createConnectQueryKey, useTransport } from "@connectrpc/connect-query";
 import { QueryObserver, queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
-import { DeploymentService } from "@gen/loco/deployment/v1/deployment_pb";
+import { DeploymentService, type ResolveImageResponse } from "@gen/loco/deployment/v1/deployment_pb";
 
 import { getErrorMessage } from "@/lib/error-handler";
 import { apiFieldError, imageError } from "@/lib/new-resource";
@@ -11,6 +11,7 @@ const IMAGE_CHECK_DEBOUNCE_MS = 600;
 export interface ImageCheck {
 	checking: boolean;
 	error: string | null;
+	defaults: ResolveImageResponse | undefined;
 }
 
 export function imageResolutionOptions(transport: Transport, workspaceId: string, image: string) {
@@ -52,6 +53,7 @@ export function useImageCheck(workspaceId: string, image: string): ImageCheck {
 	});
 	return {
 		checking: query.isFetching,
+		defaults: query.data,
 		error:
 			query.error === null
 				? null

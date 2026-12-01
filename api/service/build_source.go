@@ -50,7 +50,7 @@ var (
 )
 
 type ImageResolver interface {
-	Resolve(ctx context.Context, ref name.Reference) (string, error)
+	Resolve(ctx context.Context, ref name.Reference) (imageresolver.Result, error)
 }
 
 func pinBuildSource(
@@ -196,7 +196,7 @@ func pinPublicImage(
 		return nil, errImageFromLocoRegistry
 	}
 
-	digest, err := resolver.Resolve(ctx, ref)
+	result, err := resolver.Resolve(ctx, ref)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to resolve image", "image", image, "error", err)
 		message, reason := imageResolutionFailure(image, err)
@@ -207,10 +207,12 @@ func pinPublicImage(
 	if tag := imageTag(image); tag != "" {
 		pinned += ":" + tag
 	}
-	pinned += "@" + digest
+	pinned += "@" + result.Digest
 	return &deploymentv1.BuildSource{
-		Type:  buildSourceTypeImage,
-		Image: pinned,
+		Type:       buildSourceTypeImage,
+		Image:      pinned,
+		Entrypoint: result.Entrypoint,
+		Cmd:        result.Cmd,
 	}, nil
 }
 
