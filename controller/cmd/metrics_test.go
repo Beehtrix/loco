@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -29,9 +30,10 @@ func TestTheMetricsEndpointServesReconcileQueueAndClientMetrics(t *testing.T) {
 	defer server.Close()
 	addr := freeAddress(t)
 	mgr, err := ctrl.NewManager(&rest.Config{Host: server.URL}, ctrl.Options{
-		Scheme:  clientgoscheme.Scheme,
-		Metrics: serveMetrics(addr),
-		Cache:   cache.Options{DefaultNamespaces: map[string]cache.Config{testNamespace: {}}},
+		Controller: config.Controller{SkipNameValidation: new(true)},
+		Scheme:     clientgoscheme.Scheme,
+		Metrics:    serveMetrics(addr),
+		Cache:      cache.Options{DefaultNamespaces: map[string]cache.Config{testNamespace: {}}},
 	})
 	if err != nil {
 		t.Fatal(err)
