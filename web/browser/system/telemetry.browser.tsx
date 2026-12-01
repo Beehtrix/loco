@@ -84,6 +84,21 @@ async function setup(route = "/system/logs?live=0&range=6h", systemReader = true
 			listTelemetryFreshness: () => ({
 				clusters: [{ clusterId: "control-plane", lastReceivedAt: stamp(30) }, { clusterId }],
 			}),
+			listOrgTelemetryStorage: () => ({
+				totalBytes: 10_000_000_000n,
+				orgs: [
+					{
+						orgId: "org-acme",
+						name: "Acme",
+						logBytes: 3_000_000_000n,
+						metricBytes: 900_000_000n,
+						traceBytes: 100_000_000n,
+					},
+					{ orgId: "", logBytes: 1_000_000_000n },
+					{ orgId: "org-gone", metricBytes: 20_000_000n },
+				],
+				unattributed: { logBytes: 500_000_000n },
+			}),
 		})
 		.on(ObservabilityService, {
 			queryLogs: (request) => ({
@@ -347,6 +362,19 @@ test("cluster suggestions search names but send ingestion IDs, and clearing filt
 	await expect.element(rows.filter({ hasText: "Control plane" })).toMatchTextContent(/just now/);
 	await page.getByRole("link", { name: "Traces", exact: true }).click();
 	await expect.element(page.getByRole("heading", { level: 1, name: "Traces", exact: true })).toBeVisible();
+});
+
+test("data stores rank organizations by the telemetry disk they take", async () => {
+	const { router } = await setup("/system/metrics?range=6h&q=%40component%3Aloco-api");
+	const rows = page.getByRole("table", { name: "Telemetry storage by organization", exact: true }).getByRole("row");
+	const acme = rows.filter({ hasText: "Acme" });
+	await expect.element(acme).toMatchTextContent(/3\.0 GB.*900 MB.*100 MB.*4\.0 GB.*40\.0%/);
+	await expect.element(rows.filter({ hasText: "Loco and its clusters" })).toMatchTextContent(/1\.0 GB.*10\.0%/);
+	await expect.element(rows.filter({ hasText: "org-gone (deleted)" })).toMatchTextContent(/20\.0 MB.*0\.2%/);
+	await expect.element(rows.filter({ hasText: "Unattributed" })).toMatchTextContent(/500 MB.*5\.0%/);
+	await expect.element(rows.nth(1)).toMatchTextContent(/Acme/);
+	await acme.getByRole("link", { name: "Acme", exact: true }).click();
+	expect(router.state.location.pathname).toBe("/system/orgs/org-acme");
 });
 
 test("trace detail, its logs and live tail use installation scope without workspace tabs", async () => {

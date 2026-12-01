@@ -46,3 +46,28 @@ PARTITION BY toDate(Timestamp)
 ORDER BY (WorkspaceId, ResourceId, toStartOfFiveMinutes(Timestamp), Timestamp)
 TTL toDateTime(least(toUnixTimestamp(Timestamp) + RetentionDays * 86400, 4294967295))
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
+
+-- Rows and uncompressed bytes each resource wrote to each telemetry table per day, filled by a view of each table.
+CREATE TABLE IF NOT EXISTS ${DATABASE}.otel_storage
+(
+    `Day` Date,
+    `Table` LowCardinality(String),
+    `OrganizationId` LowCardinality(String),
+    `WorkspaceId` LowCardinality(String),
+    `ResourceId` LowCardinality(String),
+    `RetentionDays` UInt32,
+    `Rows` UInt64,
+    `Bytes` UInt64
+)
+ENGINE = SummingMergeTree((Rows, Bytes))
+PARTITION BY toYYYYMM(Day)
+ORDER BY (WorkspaceId, OrganizationId, ResourceId, Table, Day, RetentionDays)
+TTL toDateTime(least(toUnixTimestamp(toDateTime(Day)) + (RetentionDays + 1) * 86400, 4294967295));
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS ${DATABASE}.otel_logs_storage_mv
+TO ${DATABASE}.otel_storage
+DEFINER = CURRENT_USER SQL SECURITY DEFINER
+AS SELECT toDate(Timestamp) AS Day, 'otel_logs' AS Table, OrganizationId, WorkspaceId, ResourceId, RetentionDays,
+    count() AS Rows, sum(byteSize(*)) AS Bytes
+FROM ${DATABASE}.otel_logs
+GROUP BY Day, OrganizationId, WorkspaceId, ResourceId, RetentionDays;
