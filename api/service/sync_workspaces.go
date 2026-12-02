@@ -9,24 +9,23 @@ import (
 	agentv1 "github.com/team-loco/loco/gen/go/loco/agent/v1"
 )
 
-// sendKeptWorkspaces sends the complete set of workspaces the cluster keeps, those with a placement there
-// that is open or left within the grace. It runs on the receive loop, which sends every Apply, and a
-// placement opens its window in the transaction that writes it, so every workspace an Apply already sent
-// belongs to is in the set.
+// sendKeptWorkspaces keeps environments with an open placement window or one closed within the grace.
 func (ss *syncSession) sendKeptWorkspaces(ctx context.Context) error {
-	ids, err := ss.server.queries.ListClusterWorkspacesSince(ctx, genDb.ListClusterWorkspacesSinceParams{
+	environments, err := ss.server.queries.ListClusterEnvironmentsSince(ctx, genDb.ListClusterEnvironmentsSinceParams{
 		ClusterID: ss.clusterID,
 		Since:     time.Now().Add(-ss.server.config.WorkspaceNamespaceGrace),
 	})
 	if err != nil {
-		return fmt.Errorf("list the cluster's workspaces: %w", err)
+		return fmt.Errorf("list the cluster's environments: %w", err)
 	}
-	kept := make([]string, 0, len(ids))
-	for _, id := range ids {
-		kept = append(kept, id.String())
+	kept := &agentv1.KeepWorkspaces{}
+	for _, environment := range environments {
+		kept.Environments = append(kept.Environments, &agentv1.KeepWorkspaces_Environment{
+			WorkspaceId: environment.WorkspaceID.String(), EnvironmentId: environment.EnvironmentID.String(),
+		})
 	}
 	msg := &agentv1.SyncResponse{Message: &agentv1.SyncResponse_KeepWorkspaces{
-		KeepWorkspaces: &agentv1.KeepWorkspaces{WorkspaceIds: kept},
+		KeepWorkspaces: kept,
 	}}
 	if err := ss.sendFn(msg); err != nil {
 		return fmt.Errorf("send kept workspaces: %w", err)
