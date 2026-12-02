@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"slices"
 	"strconv"
@@ -65,6 +66,7 @@ func (r *ApplicationReconciler) reconcileCron(
 	if app.Status.Cron == nil {
 		app.Status.Cron = &locov1alpha1.CronStatus{}
 	}
+	pruneSavedMissed(ctx, app)
 	run := cronRun{r: r, app: app, original: original, envSecret: envSecret, schedule: schedule, now: now}
 
 	jobs, err := r.cronJobs(ctx, r.Client, app)
@@ -108,6 +110,23 @@ func (r *ApplicationReconciler) reconcileCron(
 	acceptCron(app)
 	// A paused job still wakes at each tick to move its cursor past it.
 	return ctrl.Result{RequeueAfter: max(next.Sub(now), time.Nanosecond)}, nil
+}
+
+// pruneSavedMissed removes acknowledged ticks and ignores malformed acknowledgements.
+func pruneSavedMissed(ctx context.Context, app *locov1alpha1.Application) {
+	raw := app.Annotations[locov1alpha1.AnnotationCronMissedSavedThrough]
+	if raw == "" {
+		return
+	}
+	through, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		slog.WarnContext(ctx, "ignoring invalid missed tick acknowledgement",
+			"application", client.ObjectKeyFromObject(app), "error", err)
+		return
+	}
+	app.Status.Cron.Missed = slices.DeleteFunc(app.Status.Cron.Missed, func(t locov1alpha1.CronMissedTick) bool {
+		return !t.At.After(through)
+	})
 }
 
 // cronRun carries one reconcile's view of a cron Application through its claim steps.

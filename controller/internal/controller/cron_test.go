@@ -1,8 +1,13 @@
 package controller
 
 import (
+	"reflect"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	testingclock "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	locov1alpha1 "github.com/team-loco/loco/k8sapi/v1alpha1"
 )
@@ -46,5 +51,36 @@ func TestCronJobNamesFitKubernetesLimits(t *testing.T) {
 	}
 	if manualJobName(app, "a") == manualJobName(app, "b") {
 		t.Error("distinct manual runs share a Job name")
+	}
+}
+
+func TestPruneSavedMissedRejectsInvalidAcknowledgement(t *testing.T) {
+	app := &locov1alpha1.Application{
+		Annotations: map[string]string{locov1alpha1.AnnotationCronMissedSavedThrough: "bad-ack"},
+		Spec: locov1alpha1.ApplicationSpec{
+			Type:     locov1alpha1.ResourceTypeCron,
+			CronSpec: &locov1alpha1.CronSpec{Schedule: "*/5 * * * *", Suspend: true},
+		},
+	}
+	app.Status.Cron = &locov1alpha1.CronStatus{Missed: []locov1alpha1.CronMissedTick{
+		{At: metav1.NewTime(tick(5))}, {At: metav1.NewTime(tick(10))},
+	}}
+	original := app.DeepCopy()
+	r := &ApplicationReconciler{
+		Client: fake.NewClientBuilder().Build(),
+		Clock:  testingclock.NewFakePassiveClock(tick(20)),
+	}
+	result, err := r.reconcileCron(t.Context(), app, original, envSecretMount{})
+	if err != nil {
+		t.Fatalf("reconcile invalid acknowledgement: %v", err)
+	}
+	if result.RequeueAfter <= 0 || app.Status.Cron.NextTick != nil {
+		t.Fatalf("paused cron did not reconcile: result=%+v, status=%+v", result, app.Status.Cron)
+	}
+	if app.Status.Cron.LastTick == nil || !app.Status.Cron.LastTick.Time.Equal(tick(20)) {
+		t.Fatalf("cron cursor did not advance: %+v", app.Status.Cron.LastTick)
+	}
+	if !reflect.DeepEqual(app.Status.Cron.Missed, original.Status.Cron.Missed) {
+		t.Fatalf("invalid acknowledgement changed the Application: %+v", app.Status.Cron)
 	}
 }
