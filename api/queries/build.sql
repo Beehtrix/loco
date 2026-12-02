@@ -216,6 +216,7 @@ WHERE source_key = ANY(sqlc.arg(keys)::text[])
   AND status IN ('awaiting_upload', 'queued', 'running');
 
 -- name: ListDeletableBuildImages :many
+-- Runtime references protect images; superseded history alone does not keep them.
 WITH ranked AS (
   SELECT b.id,
          b.resource_id,
@@ -254,27 +255,11 @@ WHERE c.image_deleted_at IS NULL
                OR k.cache_digest IN (c.image_digest, c.cache_digest))
       )
       AND NOT EXISTS (
-        SELECT 1 FROM live_deployment_placements l
-        JOIN deployments d ON d.id = l.deployment_id
-        WHERE l.resource_id = c.resource_id
-          AND strpos(d.spec::text, c.image_digest) > 0
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM placements p
-        WHERE p.resource_id = c.resource_id
-          AND NOT p.desired_deleted
-          AND strpos(p.desired_spec::text, c.image_digest) > 0
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM observed_placement_rollouts ro
-        JOIN deployments d ON d.resource_id = ro.resource_id
-          AND d.environment_id = ro.environment_id
-          AND (d.id = ro.reported_deployment_id OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements(COALESCE(ro.snapshot->'replicas', '[]'::jsonb)) replica
-            WHERE d.id::text = replica->>'deployment_id' AND replica->>'state' NOT IN ('Stopped', 'Killed')
-          ))
-        WHERE ro.resource_id = c.resource_id
-          AND strpos(d.spec::text, c.image_digest) > 0
+        SELECT 1 FROM deployments d
+        JOIN referenced_deployments used ON used.id = d.id
+        WHERE d.resource_id = c.resource_id
+          AND d.image_repository = c.image_repository
+          AND d.image_digest = c.image_digest
       )
     )
   )
@@ -346,6 +331,7 @@ WHERE b.id IN (
     OFFSET sqlc.arg(keep)::int
 )
   AND b.status IN ('succeeded', 'failed', 'canceled')
+  AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.build_id = b.id)
   AND b.source_deleted_at IS NOT NULL
   AND (b.status <> 'succeeded' OR b.image_deleted_at IS NOT NULL);
 

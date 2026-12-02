@@ -1171,6 +1171,10 @@ type Deployment struct {
 	Status             DeploymentStatus  `json:"status"`
 	EnvironmentID      uuid.UUID         `json:"environmentId"`
 	Spec               []byte            `json:"spec"`
+	BuildID            *uuid.UUID        `json:"buildId"`
+	ImageRepository    string            `json:"imageRepository"`
+	ImageDigest        string            `json:"imageDigest"`
+	ImageTag           string            `json:"imageTag"`
 	SpecVersion        int32             `json:"specVersion"`
 	Trigger            DeploymentTrigger `json:"trigger"`
 	SourceDeploymentID *uuid.UUID        `json:"sourceDeploymentId"`
@@ -1391,6 +1395,10 @@ type PlacementWindow struct {
 	WorkspaceID   uuid.UUID  `json:"workspaceId"`
 	PlacedAt      time.Time  `json:"placedAt"`
 	RemovedAt     *time.Time `json:"removedAt"`
+}
+
+type ReferencedDeployment struct {
+	ID uuid.UUID `json:"id"`
 }
 
 type RegistryCredential struct {

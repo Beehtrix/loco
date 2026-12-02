@@ -277,6 +277,10 @@ CREATE TABLE
         status deployment_status NOT NULL,
         environment_id UUID NOT NULL REFERENCES environments (id),
         spec JSONB NOT NULL,
+        build_id UUID,
+        image_repository TEXT NOT NULL DEFAULT '',
+        image_digest TEXT NOT NULL DEFAULT '',
+        image_tag TEXT NOT NULL DEFAULT '',
         spec_version INT NOT NULL,
         trigger deployment_trigger NOT NULL,
         source_deployment_id UUID REFERENCES deployments (id) ON DELETE SET NULL,
@@ -308,6 +312,10 @@ CREATE INDEX IF NOT EXISTS idx_deployments_resource_created_id_desc ON deploymen
 CREATE INDEX idx_deployments_environment_created_id_desc ON deployments (environment_id, created_at DESC, id DESC);
 
 CREATE INDEX idx_deployments_resource_environment_created_id_desc ON deployments (resource_id, environment_id, created_at DESC, id DESC);
+
+CREATE INDEX idx_deployments_build_id ON deployments (build_id);
+
+CREATE INDEX idx_deployments_image ON deployments (resource_id, image_repository, image_digest);
 
 CREATE INDEX idx_deployments_source_deployment_id ON deployments (source_deployment_id);
 
@@ -527,6 +535,22 @@ JOIN deployments reported ON reported.resource_id = p.resource_id
 JOIN deployment_rollouts ro ON ro.deployment_id = reported.id AND ro.cluster_id = p.cluster_id
     AND ro.revision = p.observed_revision
     AND ro.snapshot->>'placementId' = p.id::text;
+
+-- Deployments still needed by pending placements, cluster observations or unfinished cron work.
+CREATE VIEW referenced_deployments AS
+SELECT d.id FROM deployments d
+WHERE EXISTS (SELECT 1 FROM deployment_placements dp WHERE dp.deployment_id = d.id AND dp.status = 'pending')
+   OR EXISTS (SELECT 1 FROM placements p WHERE p.deployment_id = d.id)
+   OR EXISTS (SELECT 1 FROM placements p WHERE d.id = ANY(p.cron_held_deployment_ids))
+   OR EXISTS (SELECT 1 FROM cron_runs cr WHERE cr.deployment_id = d.id AND cr.outcome IN ('pending', 'running'))
+   OR EXISTS (
+       SELECT 1 FROM observed_placement_rollouts ro
+       WHERE ro.resource_id = d.resource_id AND ro.environment_id = d.environment_id
+         AND (ro.reported_deployment_id = d.id OR EXISTS (
+             SELECT 1 FROM jsonb_array_elements(COALESCE(ro.snapshot->'replicas', '[]'::jsonb)) replica
+             WHERE replica->>'deployment_id' = d.id::text AND replica->>'state' NOT IN ('Stopped', 'Killed')
+         ))
+   );
 
 -- The deployment each region of a resource's environment runs or is about to run: the
 -- placement's deployment, or a newer one still waiting for its build.
@@ -805,6 +829,8 @@ CREATE TABLE
         )
     );
 
+ALTER TABLE deployments ADD CONSTRAINT deployments_build_id_fkey FOREIGN KEY (build_id) REFERENCES builds (id);
+
 CREATE INDEX idx_builds_resource_created_at ON builds (resource_id, created_at DESC);
 
 CREATE INDEX idx_builds_cluster_id ON builds (cluster_id);
@@ -884,7 +910,6 @@ FOR EACH ROW EXECUTE FUNCTION notify_deployment_placement_change();
 
 -- +goose Down
 DROP TABLE IF EXISTS registry_credentials;
-DROP TABLE IF EXISTS builds;
 DROP FUNCTION IF EXISTS deployment_placements_json;
 DROP FUNCTION IF EXISTS memory_bytes;
 DROP FUNCTION IF EXISTS cpu_millicores;
@@ -895,6 +920,7 @@ DROP FUNCTION IF EXISTS cron_region_status;
 DROP FUNCTION IF EXISTS region_status_cause;
 DROP VIEW IF EXISTS resource_region_inputs;
 DROP VIEW IF EXISTS live_deployment_placements;
+DROP VIEW IF EXISTS referenced_deployments;
 DROP VIEW IF EXISTS observed_placement_rollouts;
 DROP FUNCTION IF EXISTS resource_suspended;
 DROP TABLE IF EXISTS placement_windows;
@@ -906,6 +932,7 @@ DROP TABLE IF EXISTS deployment_rollouts;
 DROP FUNCTION IF EXISTS deployment_status_from_placements;
 DROP TABLE IF EXISTS deployment_placements;
 DROP TABLE IF EXISTS deployments;
+DROP TABLE IF EXISTS builds;
 DROP FUNCTION IF EXISTS notify_deployment_placement_change;
 DROP FUNCTION IF EXISTS notify_deployment_change;
 DROP TYPE IF EXISTS deployment_trigger;

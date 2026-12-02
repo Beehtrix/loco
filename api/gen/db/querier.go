@@ -243,7 +243,7 @@ type Querier interface {
 	ListAuditPrincipals(ctx context.Context, ids []uuid.UUID) ([]AuditPrincipal, error)
 	ListBuildStatesByIDs(ctx context.Context, ids []uuid.UUID) ([]ListBuildStatesByIDsRow, error)
 	ListBuildTagStates(ctx context.Context, ids []uuid.UUID) ([]ListBuildTagStatesRow, error)
-	ListBuildingDeployments(ctx context.Context, buildID string) ([]Deployment, error)
+	ListBuildingDeployments(ctx context.Context, buildID uuid.UUID) ([]Deployment, error)
 	ListBuildsForResource(ctx context.Context, arg ListBuildsForResourceParams) ([]Build, error)
 	ListClusterAttention(ctx context.Context, arg ListClusterAttentionParams) ([]ListClusterAttentionRow, error)
 	ListClusterAuditRecords(ctx context.Context, arg ListClusterAuditRecordsParams) ([]AuditLog, error)
@@ -278,6 +278,7 @@ type Querier interface {
 	ListCronRunAttempts(ctx context.Context, runIds []uuid.UUID) ([]CronRunAttempt, error)
 	ListCronRuns(ctx context.Context, arg ListCronRunsParams) ([]CronRun, error)
 	ListCronRunsByID(ctx context.Context, ids []uuid.UUID) ([]CronRun, error)
+	// Runtime references protect images; superseded history alone does not keep them.
 	ListDeletableBuildImages(ctx context.Context, arg ListDeletableBuildImagesParams) ([]ListDeletableBuildImagesRow, error)
 	ListDeploymentActivity(ctx context.Context, arg ListDeploymentActivityParams) ([]DeploymentActivity, error)
 	ListDeploymentPlacements(ctx context.Context, deploymentID uuid.UUID) ([]DeploymentPlacement, error)

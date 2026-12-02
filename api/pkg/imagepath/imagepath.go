@@ -71,3 +71,26 @@ func ParseResource(registryPrefix, path string) (uuid.UUID, bool) {
 	}
 	return resourceID, true
 }
+
+// SplitImage separates a validated image reference without treating a registry port as a tag.
+func SplitImage(image string) (repository, tag, digest string) {
+	repository, digest, _ = strings.Cut(image, "@")
+	colon := strings.LastIndex(repository, ":")
+	if colon > strings.LastIndex(repository, "/") {
+		tag = repository[colon+1:]
+	}
+	repository = strings.TrimSuffix(repository, ":"+tag)
+	return repository, tag, digest
+}
+
+// JoinImage preserves the tag and digest of an image reference.
+func JoinImage(repository, tag, digest string) string {
+	image := repository
+	if tag != "" {
+		image += ":" + tag
+	}
+	if digest != "" {
+		image += "@" + digest
+	}
+	return image
+}

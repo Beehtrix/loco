@@ -17,6 +17,7 @@ import (
 	genDb "github.com/team-loco/loco/api/gen/db"
 	"github.com/team-loco/loco/api/limits"
 	"github.com/team-loco/loco/api/pkg/converter"
+	"github.com/team-loco/loco/api/pkg/imagepath"
 	"github.com/team-loco/loco/api/pkg/servicedefaults"
 	"github.com/team-loco/loco/api/pkg/tracing"
 	"github.com/team-loco/loco/api/pkg/varref"
@@ -81,6 +82,7 @@ func createDeployment(
 		if err != nil {
 			return uuid.Nil, err
 		}
+		params.BuildID = &build.ID
 		pendingBuild = build
 		if !buildStatusFinished(build.Status) {
 			params.Status = genDb.DeploymentStatusBuilding
@@ -91,6 +93,7 @@ func createDeployment(
 	if err != nil {
 		return uuid.UUID{}, err
 	}
+	params.ImageRepository, params.ImageTag, params.ImageDigest = imagepath.SplitImage(d.build().GetImage())
 	params.Spec = specJSON
 	params.SpecVersion = specVersion
 	params.PlainEnv = d.resolved.Plain

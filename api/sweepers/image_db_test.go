@@ -292,14 +292,15 @@ func (f *imageSweepFixture) activeDeployment(t *testing.T, image string) uuid.UU
 	err := f.pool.QueryRow(f.ctx, `
 WITH d AS (
     INSERT INTO deployments (requested_by_audit_id, resource_id, status, trigger, spec, spec_version,
-                             environment_id)
-    VALUES ($5, $1, 'building', 'deploy', $3, 1, $4)
+                             environment_id, image_repository, image_digest)
+    VALUES ($5, $1, 'building', 'deploy', $3, 1, $4, $6, $7)
     RETURNING id
 ), dp AS (
     INSERT INTO deployment_placements (deployment_id, cluster_id, region, replicas, status, image)
     SELECT id, $2, 'us-ca-1', 1, 'pending', '' FROM d
 )
-SELECT id FROM d`, f.resourceID, f.clusterID, []byte(spec), f.envID, f.requestedBy).Scan(&id)
+SELECT id FROM d`, f.resourceID, f.clusterID, []byte(spec), f.envID, f.requestedBy,
+		testRegistryHost+"/"+f.repoPath, image).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert deployment: %v", err)
 	}
@@ -308,10 +309,18 @@ SELECT id FROM d`, f.resourceID, f.clusterID, []byte(spec), f.envID, f.requested
 
 func (f *imageSweepFixture) desiredPlacement(t *testing.T, clusterID uuid.UUID, image string) {
 	t.Helper()
+	deployment := f.activeDeployment(t, image)
+	if _, err := f.pool.Exec(
+		f.ctx,
+		`UPDATE deployment_placements SET status='deploying' WHERE deployment_id=$1`,
+		deployment,
+	); err != nil {
+		t.Fatal(err)
+	}
 	spec := fmt.Sprintf(`{"app_spec":{"serviceSpec":{"image":"%s/%s@%s"}}}`, testRegistryHost, f.repoPath, image)
 	if _, err := f.pool.Exec(f.ctx, `
-INSERT INTO placements (resource_id, cluster_id, region, desired_spec, environment_id)
-VALUES ($1, $2, 'us-ca-1', $3, $4)`, f.resourceID, clusterID, spec, f.envID); err != nil {
+INSERT INTO placements (resource_id, cluster_id, region, desired_spec, environment_id, deployment_id)
+VALUES ($1, $2, 'us-ca-1', $3, $4, $5)`, f.resourceID, clusterID, spec, f.envID, deployment); err != nil {
 		t.Fatalf("insert placement: %v", err)
 	}
 }
@@ -410,10 +419,13 @@ func TestImageSweepKeepsImagesInUse(t *testing.T) {
 	); err != nil {
 		t.Fatalf("delete placement: %v", err)
 	}
+	if _, err := f.pool.Exec(f.ctx, `DELETE FROM placements WHERE resource_id=$1`, f.resourceID); err != nil {
+		t.Fatal(err)
+	}
 	if result := f.sweep(t); result.ImagesDeleted != 2 {
 		t.Fatalf("deleted %d images once unused, want 2", result.ImagesDeleted)
 	}
-	f.wantDeleted(t, deployed, placed)
+	f.wantDeleted(t, history, deployed, placed)
 	f.wantKept(t, newest)
 }
 

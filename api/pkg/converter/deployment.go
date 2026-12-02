@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	genDb "github.com/team-loco/loco/api/gen/db"
+	"github.com/team-loco/loco/api/pkg/imagepath"
 	"github.com/team-loco/loco/api/pkg/servicedefaults"
 	deploymentv1 "github.com/team-loco/loco/gen/go/loco/deployment/v1"
 	resourcev1 "github.com/team-loco/loco/gen/go/loco/resource/v1"
@@ -78,6 +79,29 @@ func DeserializeDeploymentSpec(
 	default:
 		return nil, fmt.Errorf("unsupported resource type: %s", resourceType)
 	}
+}
+
+// StoredDeploymentSpec combines the immutable configuration with its build and image columns.
+func StoredDeploymentSpec(d genDb.Deployment, resourceType genDb.ResourceType) (*deploymentv1.DeploymentSpec, error) {
+	spec, err := DeserializeDeploymentSpec(d.Spec, resourceType)
+	if err != nil {
+		return nil, err
+	}
+	var build *deploymentv1.BuildSource
+	switch resourceType {
+	case genDb.ResourceTypeService:
+		build = spec.GetService().GetBuild()
+	case genDb.ResourceTypeCron:
+		build = spec.GetCron().GetBuild()
+	}
+	if build != nil {
+		build.Image = imagepath.JoinImage(d.ImageRepository, d.ImageTag, d.ImageDigest)
+		build.BuildId = nil
+		if d.BuildID != nil {
+			build.BuildId = new(d.BuildID.String())
+		}
+	}
+	return spec, nil
 }
 
 // MergeDeploymentSpec merges a request DeploymentSpec with the resource's region targets and the
