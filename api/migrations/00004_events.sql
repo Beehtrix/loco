@@ -437,6 +437,13 @@ DROP TABLE IF EXISTS webhook_deliveries;
 DROP FUNCTION IF EXISTS webhook_deliveries_enqueue();
 DROP TABLE IF EXISTS webhooks;
 DROP VIEW IF EXISTS audit_principals;
+DROP INDEX IF EXISTS resource_environments_cron_paused_audit_idx;
+DROP INDEX IF EXISTS secrets_updated_by_audit_idx;
+DROP INDEX IF EXISTS secrets_created_by_audit_idx;
+DROP INDEX IF EXISTS deployments_canceled_by_audit_idx;
+DROP INDEX IF EXISTS deployments_requested_by_audit_idx;
+DROP INDEX IF EXISTS builds_canceled_by_audit_idx;
+DROP INDEX IF EXISTS builds_requested_by_audit_idx;
 ALTER TABLE resource_environments DROP CONSTRAINT IF EXISTS resource_environments_cron_paused_audit_fk;
 ALTER TABLE secrets DROP CONSTRAINT IF EXISTS secrets_created_by_audit_fk,
     DROP CONSTRAINT IF EXISTS secrets_updated_by_audit_fk;
