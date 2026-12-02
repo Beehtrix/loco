@@ -79,7 +79,7 @@ SELECT role FROM clusters WHERE id = $1;
 
 -- name: GetClusterByID :one
 SELECT id, name, region, provider, is_active, is_default, endpoint, health_status,
-       last_health_check, last_heartbeat, agent_version, created_at, updated_at
+       last_heartbeat, agent_version, created_at, updated_at
 FROM clusters LEFT JOIN cluster_heartbeats ON cluster_id = id
 WHERE id = $1;
 

@@ -133,25 +133,24 @@ func (q *Queries) EnrollCluster(ctx context.Context, arg EnrollClusterParams) (E
 
 const getClusterByID = `-- name: GetClusterByID :one
 SELECT id, name, region, provider, is_active, is_default, endpoint, health_status,
-       last_health_check, last_heartbeat, agent_version, created_at, updated_at
+       last_heartbeat, agent_version, created_at, updated_at
 FROM clusters LEFT JOIN cluster_heartbeats ON cluster_id = id
 WHERE id = $1
 `
 
 type GetClusterByIDRow struct {
-	ID              uuid.UUID  `json:"id"`
-	Name            string     `json:"name"`
-	Region          string     `json:"region"`
-	Provider        string     `json:"provider"`
-	IsActive        bool       `json:"isActive"`
-	IsDefault       bool       `json:"isDefault"`
-	Endpoint        *string    `json:"endpoint"`
-	HealthStatus    *string    `json:"healthStatus"`
-	LastHealthCheck *time.Time `json:"lastHealthCheck"`
-	LastHeartbeat   *time.Time `json:"lastHeartbeat"`
-	AgentVersion    *string    `json:"agentVersion"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
+	ID            uuid.UUID  `json:"id"`
+	Name          string     `json:"name"`
+	Region        string     `json:"region"`
+	Provider      string     `json:"provider"`
+	IsActive      bool       `json:"isActive"`
+	IsDefault     bool       `json:"isDefault"`
+	Endpoint      *string    `json:"endpoint"`
+	HealthStatus  *string    `json:"healthStatus"`
+	LastHeartbeat *time.Time `json:"lastHeartbeat"`
+	AgentVersion  *string    `json:"agentVersion"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
 func (q *Queries) GetClusterByID(ctx context.Context, id uuid.UUID) (GetClusterByIDRow, error) {
@@ -166,7 +165,6 @@ func (q *Queries) GetClusterByID(ctx context.Context, id uuid.UUID) (GetClusterB
 		&i.IsDefault,
 		&i.Endpoint,
 		&i.HealthStatus,
-		&i.LastHealthCheck,
 		&i.LastHeartbeat,
 		&i.AgentVersion,
 		&i.CreatedAt,

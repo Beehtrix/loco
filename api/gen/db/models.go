@@ -1096,7 +1096,6 @@ type Cluster struct {
 	IsActive           bool        `json:"isActive"`
 	IsDefault          bool        `json:"isDefault"`
 	Endpoint           *string     `json:"endpoint"`
-	LastHealthCheck    *time.Time  `json:"lastHealthCheck"`
 	Platforms          []string    `json:"platforms"`
 	AgentVersion       *string     `json:"agentVersion"`
 	SyncGeneration     int64       `json:"syncGeneration"`

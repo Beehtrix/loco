@@ -125,7 +125,6 @@ CREATE TABLE
         is_active BOOLEAN NOT NULL,
         is_default BOOLEAN NOT NULL,
         endpoint TEXT,
-        last_health_check TIMESTAMPTZ,
         platforms TEXT[] NOT NULL DEFAULT '{}',
         capacity_cpu_millicores BIGINT,
         capacity_memory_bytes BIGINT,
