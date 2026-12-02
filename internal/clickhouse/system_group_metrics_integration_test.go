@@ -32,10 +32,12 @@ type systemSample struct {
 	// node and component default to nodeA and loco-controller.
 	node, component string
 	container       string
+	// counts makes the sample a delta histogram with bounds 0.1 and 1.
+	counts []uint64
 }
 
-// insertSystemSamples writes system-tenant gauges, or delta sums covering the minute before each
-// sample, with a copy under a workspace that installation queries must not read.
+// insertSystemSamples writes system-tenant gauges, or delta sums or histograms covering the minute
+// before each sample, with a copy under a workspace that installation queries must not read.
 func (f *queryFixture) insertSystemSamples(t *testing.T, metric string, sum bool, samples ...systemSample) {
 	t.Helper()
 	for _, sample := range samples {
@@ -62,6 +64,19 @@ func (f *queryFixture) insertSystemSamples(t *testing.T, metric string, sum bool
 				query = "INSERT INTO otel_metrics_sum (ResourceAttributes, ServiceName, MetricName, StartTimeUnix, " +
 					"TimeUnix, Value, AggregationTemporality, IsMonotonic) VALUES (?, ?, ?, ?, ?, ?, 1, true)"
 				args = []any{attrs, component, metric, sample.at.Add(-time.Minute), sample.at, value}
+			}
+			if sample.counts != nil {
+				counts := sample.counts
+				if workspaceID != systemtenant.WorkspaceID {
+					counts = []uint64{0, 0, 1000}
+				}
+				var total uint64
+				for _, count := range counts {
+					total += count
+				}
+				query = "INSERT INTO otel_metrics_histogram (ResourceAttributes, ServiceName, MetricName, StartTimeUnix, " +
+					"TimeUnix, BucketCounts, ExplicitBounds, Count, AggregationTemporality) VALUES (?, ?, ?, ?, ?, ?, [0.1, 1], ?, 1)"
+				args = []any{attrs, component, metric, sample.at.Add(-time.Minute), sample.at, counts, total}
 			}
 			if err := f.conn.Exec(t.Context(), query, args...); err != nil {
 				t.Fatal(err)
@@ -252,7 +267,7 @@ func TestInstallationGaugesKeepTopGroupsAndFoldTheRest(t *testing.T) {
 	assertPodValues(t, f.groupValues(t, metric, "min", cluster, 2, start, end),
 		map[string]float64{clusterA: 1, clusterB: 3, restGroup: 2})
 	// Gauge percentiles fold the rest over its raw values: the median of 1, 3, 3, 2 and 10.
-	assertPodValues(t, f.groupValues(t, metric, "p50", cluster, 1, start, end),
+	assertPodValues(t, f.groupValues(t, metric, medianAggregation, cluster, 1, start, end),
 		map[string]float64{clusterC: 6, restGroup: 3})
 }
 
@@ -363,4 +378,39 @@ func TestInstallationMinimumKeepsTheLongestDisconnectedCluster(t *testing.T) {
 	if len(got) != top+1 {
 		t.Fatalf("groups = %v, want %d kept groups and the rest", got, top)
 	}
+}
+
+func TestInstallationHistogramsSplitByGroupAndKeepTopGroups(t *testing.T) {
+	f := newQueryFixture(t)
+	const metric = "rpc.server.call.duration"
+	at := f.start.Add(time.Minute)
+	f.insertSystemSamples(t, metric, false,
+		systemSample{cluster: clusterA, pod: podA, at: at, counts: []uint64{30, 0, 1}},
+		systemSample{cluster: clusterA, pod: "web-x", at: at, counts: []uint64{20, 0, 0}},
+		systemSample{cluster: clusterB, pod: podB, at: at, counts: []uint64{0, 0, 10}},
+		systemSample{cluster: clusterC, pod: podC, at: at, counts: []uint64{2, 2, 0}},
+	)
+	cluster, pod := observabilityv1.MetricGroup_METRIC_GROUP_CLUSTER, observabilityv1.MetricGroup_METRIC_GROUP_POD
+	// a's median interpolates inside its first bucket, b's lies past the last bound, c's ends its first bucket.
+	assertPodValues(t, f.groupValues(t, metric, medianAggregation, cluster, 0, f.start, at),
+		map[string]float64{clusterA: 0.1 * 25.5 / 50, clusterB: 1, clusterC: 0.1})
+	assertPodValues(t, f.groupValues(t, metric, "p99", cluster, 0, f.start, at),
+		map[string]float64{clusterA: 1, clusterB: 1, clusterC: 0.1 + 0.9*(3.96-2)/2})
+	// Percentiles rank by observations and fold no rest: a has 51, b 10 and c 4, though b has most past the last bound.
+	assertPodValues(t, f.groupValues(t, metric, medianAggregation, cluster, 1, f.start, at),
+		map[string]float64{clusterA: 0.1 * 25.5 / 50})
+	assertPodValues(t, f.groupValues(t, metric, medianAggregation, cluster, 2, f.start, at),
+		map[string]float64{clusterA: 0.1 * 25.5 / 50, clusterB: 1})
+	assertPodValues(t, f.groupValues(t, metric, medianAggregation, pod, 0, f.start, at), map[string]float64{
+		clusterA + "/" + podA:    0.1 * 15.5 / 30,
+		clusterA + "/" + "web-x": 0.05,
+		clusterB + "/" + podB:    1,
+		clusterC + "/" + podC:    0.1,
+	})
+	// Rates count observations and sum the groups past the top into the rest.
+	assertPodValues(t, f.groupValues(t, metric, rateAggregation, pod, 2, f.start, at), map[string]float64{
+		clusterA + "/" + podA:    31.0 / 60,
+		clusterA + "/" + "web-x": 20.0 / 60,
+		restGroup:                14.0 / 60,
+	})
 }
