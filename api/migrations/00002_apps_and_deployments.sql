@@ -387,10 +387,12 @@ CREATE TABLE deployment_activity (
     replica_name TEXT NOT NULL DEFAULT '',
     message TEXT NOT NULL,
     -- NULL for an entry about the whole deployment, such as its build
-    cluster_id UUID,
+    cluster_id UUID REFERENCES clusters (id) ON DELETE RESTRICT,
     region TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (deployment_id, seq)
 );
+
+CREATE INDEX deployment_activity_cluster_id_idx ON deployment_activity (cluster_id) WHERE cluster_id IS NOT NULL;
 
 CREATE TABLE
     placements (

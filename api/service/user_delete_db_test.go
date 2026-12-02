@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/team-loco/loco/api/db/dbtest"
 	genDb "github.com/team-loco/loco/api/gen/db"
@@ -92,9 +93,6 @@ func TestDeleteUserRemovesAWorkspaceGrantThatCommitsWhileItWaits(t *testing.T) {
 func TestDeleteUserKeepsHistoricalReferences(t *testing.T) {
 	t.Parallel()
 	f := newDeployFixture(t)
-	workspaceID := f.workspaceID(t)
-	server := NewUserServer(f.pool, f.queries, nil)
-
 	for _, tt := range []struct {
 		name      string
 		insert    string
@@ -113,14 +111,6 @@ func TestDeleteUserKeepsHistoricalReferences(t *testing.T) {
 			reference: "environments.created_by",
 		},
 		{
-			name: "token",
-			insert: `INSERT INTO api_tokens (display_suffix, token_hash, name, entity_type, entity_id,
- scopes, created_by, expires_at)
-			         VALUES ('test', 'test-hash', 'test-token', 'workspace', $2, '[]', $1,
- now() + interval '1 hour')`,
-			reference: "api_tokens.created_by",
-		},
-		{
 			name: "sent invitation",
 			insert: `INSERT INTO invitations (org_id, email, role, invited_by, expires_at)
 			           SELECT org_id, 'sent@example.com', 'member', $1, now() FROM workspaces WHERE id = $2`,
@@ -134,48 +124,87 @@ func TestDeleteUserKeepsHistoricalReferences(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := t.Context()
-			var userID uuid.UUID
-			if err := f.pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id`,
-				uuid.NewString()+"@example.com").Scan(&userID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.pool.Exec(ctx, tt.insert, userID, workspaceID); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.queries.AddUserScope(ctx, genDb.AddUserScopeParams{
-				UserID: userID, EntityType: genDb.EntityTypeUser, EntityID: userID, Scope: genDb.ScopeAdmin,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			ctx = reqctx.WithPrincipal(
-				ctx,
-				reqctx.Principal{
-					UserID:    userID,
-					Method:    genDb.DeploymentMethodCli,
-					ActorType: genDb.DeploymentActorTypeUser,
-					ActorID:   userID,
-					Entity:    genDb.Entity{Type: genDb.EntityTypeUser, ID: userID},
-					Scopes: []genDb.EntityScope{
-						{EntityType: genDb.EntityTypeUser, EntityID: userID, Scope: genDb.ScopeAdmin},
-					},
-				},
-			)
-
-			_, err := server.DeleteUser(ctx, &userv1.DeleteUserRequest{UserId: userID.String()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			table, column, _ := strings.Cut(tt.reference, ".")
-			var preserved int
-			if err = f.pool.QueryRow(ctx, "SELECT count(*) FROM "+table+" WHERE "+column+" = $1", userID).
-				Scan(&preserved); err != nil {
-				t.Fatal(err)
-			}
-			if preserved != 1 {
-				t.Fatalf("historical references preserved = %d, want 1", preserved)
-			}
+			testDeleteUserReference(t, f, tt.insert, tt.reference, false)
 		})
+	}
+}
+
+func TestDeleteUserClearsCreatorReferences(t *testing.T) {
+	t.Parallel()
+	f := newDeployFixture(t)
+	for _, tt := range []struct {
+		name      string
+		insert    string
+		reference string
+	}{
+		{
+			name:      "organization creator",
+			insert:    `INSERT INTO organizations (name, created_by) SELECT 'other', $1 FROM workspaces WHERE id = $2`,
+			reference: "organizations.created_by",
+		},
+		{
+			name: "token",
+			insert: `INSERT INTO api_tokens (display_suffix, token_hash, name, entity_type, entity_id,
+ scopes, created_by, expires_at)
+			         VALUES ('test', 'test-hash', 'test-token', 'workspace', $2, '[]', $1,
+ now() + interval '1 hour')`,
+			reference: "api_tokens.created_by",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testDeleteUserReference(t, f, tt.insert, tt.reference, true)
+		})
+	}
+}
+
+func testDeleteUserReference(t *testing.T, f *deployFixture, insert, reference string, clearsReference bool) {
+	t.Helper()
+	workspaceID := f.workspaceID(t)
+	server := NewUserServer(f.pool, f.queries, nil)
+	ctx := t.Context()
+	var userID uuid.UUID
+	if err := f.pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+		uuid.NewString()+"@example.com").Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, insert, userID, workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.queries.AddUserScope(ctx, genDb.AddUserScopeParams{
+		UserID: userID, EntityType: genDb.EntityTypeUser, EntityID: userID, Scope: genDb.ScopeAdmin,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx = reqctx.WithPrincipal(
+		ctx,
+		reqctx.Principal{
+			UserID:    userID,
+			Method:    genDb.DeploymentMethodCli,
+			ActorType: genDb.DeploymentActorTypeUser,
+			ActorID:   userID,
+			Entity:    genDb.Entity{Type: genDb.EntityTypeUser, ID: userID},
+			Scopes: []genDb.EntityScope{
+				{EntityType: genDb.EntityTypeUser, EntityID: userID, Scope: genDb.ScopeAdmin},
+			},
+		},
+	)
+
+	_, err := server.DeleteUser(ctx, &userv1.DeleteUserRequest{UserId: userID.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, column, _ := strings.Cut(reference, ".")
+	var expected *uuid.UUID
+	if !clearsReference {
+		expected = new(userID)
+	}
+	var count int
+	query := "SELECT count(*) FROM " + table + " WHERE " + column + " IS NOT DISTINCT FROM $1"
+	if err = f.pool.QueryRow(ctx, query, expected).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("%s references to %v = %d, want 1", reference, expected, count)
 	}
 }
 
@@ -282,5 +311,21 @@ func TestDeleteUserRevokesSessions(t *testing.T) {
 	}
 	if sessions != 0 {
 		t.Fatalf("%d sessions survived account deletion", sessions)
+	}
+}
+
+func TestCreatorsRequireAnExistingUser(t *testing.T) {
+	t.Parallel()
+	f := newDeployFixture(t)
+	for _, insert := range []string{
+		`INSERT INTO organizations (name, created_by) SELECT 'synthetic', $1 FROM workspaces WHERE id = $2`,
+		`INSERT INTO api_tokens (display_suffix, token_hash, name, entity_type, entity_id, scopes, created_by, expires_at)
+   VALUES ('test', 'synthetic-hash', 'synthetic-token', 'workspace', $2, '[]', $1, NOW() + INTERVAL '1 hour')`,
+	} {
+		_, err := f.pool.Exec(t.Context(), insert, uuid.New(), f.workspaceID(t))
+		pgErr, ok := errors.AsType[*pgconn.PgError](err)
+		if !ok || pgErr.Code != "23503" {
+			t.Fatalf("unknown creator insert = %v, want foreign key violation", err)
+		}
 	}
 }
