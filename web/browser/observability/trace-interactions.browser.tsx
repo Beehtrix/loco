@@ -147,6 +147,24 @@ test("concurrent spans remain individually clickable and resource time is not do
 	await expect.element(page.getByRole("tooltip")).toMatchTextContent("lookup");
 	await expect.element(page.getByRole("tooltip")).toMatchTextContent("self ");
 	await expect.element(page.getByRole("tooltip")).not.toMatchTextContent("Double-click");
+	await userEvent.pointer({ coords: { x: 0, y: 0 } });
+	await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+	flame()
+		.getByRole("button", { name: /^product-catalog lookup,/ })
+		.element()
+		.focus();
+	await expect.element(page.getByRole("tooltip")).toMatchTextContent("lookup");
+	expect(document.activeElement?.getAttribute("aria-describedby")).toBe(page.getByRole("tooltip").element().id);
+	(document.activeElement as HTMLElement).blur();
+	await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+	await flame()
+		.getByRole("button", { name: /^product-catalog lookup,/ })
+		.hover();
+	await flame()
+		.getByRole("button", { name: /^cache cache,/ })
+		.hover();
+	await expect.element(page.getByRole("tooltip")).toMatchTextContent("cache");
+	await expect.element(page.getByRole("tooltip")).not.toMatchTextContent("lookup");
 	const lookup = flame()
 		.getByRole("button", { name: /^product-catalog lookup,/ })
 		.element()
